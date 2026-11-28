@@ -88,31 +88,6 @@
       border-color: rgba(16, 185, 129, 0.4);
       color: #6ee7b7;
     }
-    .nav-tabs {
-      flex-wrap: wrap;
-      overflow-x: visible;
-    }
-    .nav-tab-btn {
-      flex: 0 1 auto;
-    }
-    @media (min-width: 1024px) {
-      .nav-tabs {
-        flex-wrap: nowrap;
-      }
-      .nav-tab-btn {
-        flex: 1 1 auto;
-      }
-    }
-    @media (max-width: 639px) and (pointer: coarse) {
-      .nav-tabs {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-      }
-      .nav-tab-btn {
-        flex: 0 0 auto;
-      }
-    }
   </style>
   <!-- Custom CSS -->
   <link rel="stylesheet" href="/static/css/style.css?v=20261126_02">
@@ -160,10 +135,17 @@
       </div>
     </header>
 
-    <!-- Navigation Tabs (PC/태블릿은 창 폭에 맞게 자동 줄바꿈, 모바일 터치는 가로 스크롤 유지) -->
-    <nav class="nav-tabs flex items-center gap-1.5 pb-1 mb-6 no-scrollbar">
+    <!-- Navigation Tabs (단일 행 유지 · PC 마우스 드래그/휠 및 모바일 터치 가로 스크롤 지원) -->
+    <nav ref="navTabsRef"
+      @mousedown="onNavMouseDown"
+      @wheel="onNavWheel"
+      @dragstart.prevent
+      :class="[
+        'flex items-center gap-1 sm:gap-1.5 overflow-x-auto pb-1 mb-6 no-scrollbar select-none',
+        isNavDragging ? 'cursor-grabbing' : (isNavScrollable ? 'cursor-grab' : '')
+      ]">
       <button v-for="tab in tabs" :key="tab.id" @click="selectTab(tab.id)" :class="[
-          'nav-tab-btn flex items-center justify-center space-x-1.5 px-2.5 py-2 rounded-xl text-xs sm:text-[13px] font-medium transition-all whitespace-nowrap shrink-0',
+          'md:flex-1 flex items-center justify-center space-x-1.5 px-2.5 py-2 rounded-xl text-xs sm:text-[13px] font-medium transition-all whitespace-nowrap shrink-0',
           activeTab === tab.id 
             ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30' 
             : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -2016,7 +1998,7 @@
   </div>
 
   <!-- App Script -->
-  <script src="/static/js/app.js?v=20261128_07"></script>
+  <script src="/static/js/app.js?v=20261128_08"></script>
 </body>
 
 </html>

@@ -3,6 +3,13 @@ const { createApp, ref, computed, onMounted, nextTick, watch } = Vue;
 createApp({
   setup() {
     const activeTab = ref('audio');
+    const navTabsRef = ref(null);
+    const isNavDragging = ref(false);
+    const isNavScrollable = ref(false);
+    let navPointerDown = false;
+    let navDidDrag = false;
+    let navDragStartX = 0;
+    let navDragStartScrollLeft = 0;
     const showPowerModal = ref(false);
     const termOutput = ref(null);
 
@@ -636,7 +643,63 @@ createApp({
       });
     };
 
+    const updateNavScrollable = () => {
+      const el = navTabsRef.value;
+      if (!el) return;
+      isNavScrollable.value = el.scrollWidth > el.clientWidth + 2;
+    };
+
+    const onNavMouseMove = (e) => {
+      if (!navPointerDown) return;
+      const el = navTabsRef.value;
+      if (!el) return;
+      const dx = e.clientX - navDragStartX;
+      if (!navDidDrag && Math.abs(dx) > 5) {
+        navDidDrag = true;
+        isNavDragging.value = true;
+      }
+      if (navDidDrag) {
+        el.scrollLeft = navDragStartScrollLeft - dx;
+        e.preventDefault();
+      }
+    };
+
+    const onNavMouseUp = () => {
+      if (!navPointerDown) return;
+      navPointerDown = false;
+      isNavDragging.value = false;
+      window.removeEventListener('mousemove', onNavMouseMove);
+      window.removeEventListener('mouseup', onNavMouseUp);
+      if (navDidDrag) {
+        setTimeout(() => {
+          navDidDrag = false;
+        }, 0);
+      }
+    };
+
+    const onNavMouseDown = (e) => {
+      if (e.button !== 0) return;
+      const el = navTabsRef.value;
+      if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+      navPointerDown = true;
+      navDidDrag = false;
+      navDragStartX = e.clientX;
+      navDragStartScrollLeft = el.scrollLeft;
+      window.addEventListener('mousemove', onNavMouseMove);
+      window.addEventListener('mouseup', onNavMouseUp);
+    };
+
+    const onNavWheel = (e) => {
+      const el = navTabsRef.value;
+      if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+
     const selectTab = (tabId) => {
+      if (navDidDrag) return;
       if (isAdminTab(tabId) && !adminAuthenticated.value) {
         promptAdminUnlock({ type: 'tab', tabId });
         return;
@@ -1713,7 +1776,7 @@ createApp({
     };
 
     // Tab 및 모달 변경 감지
-    watch([activeTab, showPowerModal, showSshModal, showHostnameModal, showAdminLoginModal, radioCategoryFilter, youtubeActiveSubtab, licenseTab], () => {
+    watch([activeTab, adminAuthenticated, showPowerModal, showSshModal, showHostnameModal, showAdminLoginModal, radioCategoryFilter, youtubeActiveSubtab, licenseTab], () => {
       if (activeTab.value === 'audio') {
         fetchAudioStatus();
       } else if (activeTab.value === 'bluetooth') {
@@ -1724,10 +1787,13 @@ createApp({
         fetchMcpToken();
       }
       refreshIcons();
+      nextTick(updateNavScrollable);
     });
 
     onMounted(async () => {
       renderLucideSafely();
+      nextTick(updateNavScrollable);
+      window.addEventListener('resize', updateNavScrollable);
 
       const appEl = document.getElementById('app');
       if (appEl && window.MutationObserver) {
@@ -1799,6 +1865,11 @@ createApp({
 
     return {
       activeTab,
+      navTabsRef,
+      isNavDragging,
+      isNavScrollable,
+      onNavMouseDown,
+      onNavWheel,
       tabs,
       isAdminTab,
       adminAuthenticated,
