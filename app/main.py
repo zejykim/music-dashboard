@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response
 
 from app.version import APP_VERSION
-from app.routers import audio, services, bluetooth, updates, system, radio, youtube, mcp
+from app.routers import audio, services, bluetooth, updates, system, radio, youtube, local, mcp
 from app.utils.cmd import IS_WINDOWS
 from app.utils.log import get_logger
 
@@ -54,6 +54,7 @@ app.include_router(services.router)
 app.include_router(bluetooth.router)
 app.include_router(radio.router)
 app.include_router(youtube.router)
+app.include_router(local.router)
 app.include_router(updates.router)
 app.include_router(system.router)
 app.include_router(mcp.router)

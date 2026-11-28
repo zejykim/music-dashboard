@@ -18,10 +18,40 @@ createApp({
       { id: 'youtube', name: '유튜브 음악', icon: 'play-square' },
       { id: 'radio', name: '라디오', icon: 'radio' },
       { id: 'bluetooth', name: '블루투스', icon: 'bluetooth' },
+      { id: 'local', name: '로컬 음악', icon: 'hard-drive' },
       { id: 'services', name: '시스템 서비스', icon: 'cast' },
-      { id: 'updates', name: '패키지 업데이트', icon: 'refresh-cw', badge: 0 },
-      { id: 'system', name: '시스템 정보', icon: 'cpu' },
+      { id: 'system', name: '시스템 정보', icon: 'cpu', badge: 0 },
     ]);
+
+    // 테마 상태 ('system' | 'light' | 'dark', 원클릭 순환)
+    const themeMode = ref(localStorage.getItem('musicbox_theme') || 'system');
+    const applyTheme = (mode) => {
+      const target = ['system', 'light', 'dark'].includes(mode) ? mode : 'system';
+      themeMode.value = target;
+      localStorage.setItem('musicbox_theme', target);
+      const isLight = target === 'light' || (
+        target === 'system' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: light)').matches
+      );
+      document.documentElement.classList.toggle('light-mode', !!isLight);
+    };
+    const themeIcon = computed(() => {
+      if (themeMode.value === 'light') return 'sun';
+      if (themeMode.value === 'dark') return 'moon';
+      return 'monitor';
+    });
+    const themeTitle = computed(() => {
+      if (themeMode.value === 'light') return '테마: 라이트 모드 (클릭 시 다크 모드)';
+      if (themeMode.value === 'dark') return '테마: 다크 모드 (클릭 시 시스템 설정)';
+      return '테마: 시스템 설정 따름 (클릭 시 라이트 모드)';
+    });
+    const cycleTheme = () => {
+      const order = ['system', 'light', 'dark'];
+      const next = order[(order.indexOf(themeMode.value) + 1) % order.length];
+      applyTheme(next);
+      refreshIcons();
+    };
 
     // 오디오 상태
     const audio = ref({
@@ -179,7 +209,7 @@ createApp({
     });
 
     // 관리자 메뉴 잠금/세션 상태 (기본 암호: 0000)
-    const ADMIN_TABS = ['services', 'updates', 'system'];
+    const ADMIN_TABS = ['services', 'system'];
     const isAdminTab = (tabId) => ADMIN_TABS.includes(tabId);
     const adminToken = ref(sessionStorage.getItem('musicbox_admin_token') || '');
     const adminAuthenticated = ref(false);
@@ -754,7 +784,7 @@ createApp({
         if (actionToRun) {
           if (actionToRun.type === 'tab') {
             activeTab.value = actionToRun.tabId;
-            if (actionToRun.tabId === 'system' && system.value.mcp_auth_enabled) {
+            if (actionToRun.tabId === 'services' && system.value.mcp_auth_enabled) {
               fetchMcpToken();
             }
           } else if (actionToRun.type === 'power') {
@@ -1012,10 +1042,10 @@ createApp({
         if (res.ok) {
           const data = await res.json();
           updates.value = data;
-          // 탭 뱃지 갱신
-          const updateTab = tabs.value.find(t => t.id === 'updates');
-          if (updateTab) {
-            updateTab.badge = data.upgradable_count;
+          // 탭 뱃지 갱신 (시스템 정보 탭)
+          const sysTab = tabs.value.find(t => t.id === 'system');
+          if (sysTab) {
+            sysTab.badge = data.upgradable_count;
           }
           refreshIcons();
         }
@@ -1073,7 +1103,7 @@ createApp({
           taskRunning.value = false;
           if (msg.code === 'auth_required') {
             clearAdminSession();
-            promptAdminUnlock({ type: 'tab', tabId: 'updates' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+            promptAdminUnlock({ type: 'tab', tabId: 'system' }, '세션이 만료되었습니다. 다시 인증해주세요.');
           }
         }
       };
@@ -1102,7 +1132,7 @@ createApp({
           if (!mcpPortEditing.value && !mcpPortLoading.value && data.mcp_port) {
             mcpPortInput.value = data.mcp_port;
           }
-          if (activeTab.value === 'system' && adminAuthenticated.value && data.mcp_auth_enabled && !mcpAuthToken.value) {
+          if (activeTab.value === 'services' && adminAuthenticated.value && data.mcp_auth_enabled && !mcpAuthToken.value) {
             fetchMcpToken();
           }
           if ((data.cpu_temp === null) !== prevTempNull) {
@@ -1334,7 +1364,7 @@ createApp({
 
     const _handleMcpAdmin401 = () => {
       clearAdminSession();
-      promptAdminUnlock({ type: 'tab', tabId: 'system' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+      promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
     };
 
     const toggleMcpServer = async (targetState) => {
@@ -1620,26 +1650,33 @@ createApp({
       }
 
       let query = '';
+      let title = '';
       let targetId = 'play';
       if (typeof item === 'string') {
         query = item.trim();
+        title = query;
         targetId = query;
       } else if (item && item.url) {
         query = item.url;
+        title = item.title || query;
         targetId = item.id;
       } else if (item && item.id) {
         query = `https://www.youtube.com/watch?v=${item.id}`;
+        title = item.title || query;
         targetId = item.id;
       }
       if (!query) return;
 
       isPlayLoading.value = true;
       youtubeLoadingId.value = targetId;
+      setTimeout(() => {
+        if (isPlayLoading.value) fetchAudioStatus();
+      }, 250);
       try {
         const res = await fetch('/api/youtube/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query })
+          body: JSON.stringify({ query, title })
         });
         const data = await res.json();
         if (!res.ok) {
@@ -1775,22 +1812,400 @@ createApp({
       }
     };
 
+    // 8. 로컬 USB 음원 APIs
+    const localDevices = ref([]);
+    const localStatus = ref({
+      is_playing: false,
+      is_paused: false,
+      current_index: -1,
+      current_track: null,
+      position: 0,
+      duration: 0,
+      volume: 100,
+      shuffle: false,
+      repeat: 'off',
+      queue: []
+    });
+    const localBrowse = ref({
+      path: '',
+      root: '',
+      parent: null,
+      breadcrumbs: [],
+      folders: [],
+      files: []
+    });
+    const selectedLocalPaths = ref([]);
+    const localLoading = ref(false);
+    let isLocalSeeking = false;
+    let lastLocalVolumeChangeTime = 0;
+    let localVolumeTimeout = null;
+
+    let isLocalDevicesFetching = false;
+    let lastLocalDevicesSig = '';
+
+    const fetchLocalDevices = async () => {
+      if (isLocalDevicesFetching) return;
+      isLocalDevicesFetching = true;
+      try {
+        const res = await fetch('/api/local/devices');
+        if (res.ok) {
+          const data = await res.json();
+          const devices = data.devices || [];
+          const sig = devices
+            .map(d => `${d.dev}:${d.mounted ? 1 : 0}:${d.mountpoint || ''}`)
+            .join('|');
+          const changed = sig !== lastLocalDevicesSig;
+          lastLocalDevicesSig = sig;
+          localDevices.value = devices;
+
+          const mountedList = devices.filter(d => d.mounted && d.mountpoint);
+          const firstMounted = mountedList[0];
+          const currentRootValid = localBrowse.value.root && mountedList.some(
+            d => d.mountpoint === localBrowse.value.root
+          );
+
+          if (!localBrowse.value.path && firstMounted) {
+            await browseLocalPath(firstMounted.mountpoint);
+          } else if (localBrowse.value.path && !currentRootValid) {
+            selectedLocalPaths.value = [];
+            if (firstMounted) {
+              await browseLocalPath(firstMounted.mountpoint);
+            } else {
+              localBrowse.value = { path: '', root: '', parent: null, breadcrumbs: [], folders: [], files: [] };
+            }
+            await fetchLocalStatus();
+          } else if (changed) {
+            refreshIcons();
+          }
+        }
+      } catch (err) {
+        console.error('로컬 장치 조회 실패:', err);
+      } finally {
+        isLocalDevicesFetching = false;
+      }
+    };
+
+    const mountUsbDevice = async (dev) => {
+      try {
+        const res = await fetch('/api/local/mount', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dev })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'USB 마운트에 실패했습니다.');
+          return;
+        }
+        await fetchLocalDevices();
+        if (data.mountpoint) {
+          await browseLocalPath(data.mountpoint);
+        }
+      } catch (err) {
+        alert('USB 마운트 요청 실패: ' + err.message);
+      }
+    };
+
+    const unmountUsbDevice = async (dev) => {
+      if (!confirm('선택한 USB 저장장치를 안전하게 제거하시겠습니까?')) return;
+      try {
+        const res = await fetch('/api/local/unmount', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dev })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '안전 제거에 실패했습니다.');
+          return;
+        }
+        localBrowse.value = { path: '', root: '', parent: null, breadcrumbs: [], folders: [], files: [] };
+        selectedLocalPaths.value = [];
+        await fetchLocalDevices();
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+      } catch (err) {
+        alert('안전 제거 요청 실패: ' + err.message);
+      }
+    };
+
+    const browseLocalPath = async (targetPath = '') => {
+      try {
+        const url = targetPath ? `/api/local/browse?path=${encodeURIComponent(targetPath)}` : '/api/local/browse';
+        const res = await fetch(url);
+        if (res.ok) {
+          localBrowse.value = await res.json();
+          selectedLocalPaths.value = [];
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('로컬 폴더 조회 실패:', err);
+      }
+    };
+
+    const fetchLocalStatus = async () => {
+      try {
+        const res = await fetch('/api/local/status');
+        if (res.ok) {
+          const data = await res.json();
+          localStatus.value.is_playing = data.is_playing;
+          localStatus.value.is_paused = data.is_paused;
+          localStatus.value.current_index = data.current_index;
+          localStatus.value.current_track = data.current_track;
+          localStatus.value.duration = data.duration;
+          localStatus.value.shuffle = !!data.shuffle;
+          localStatus.value.repeat = data.repeat || 'off';
+          localStatus.value.queue = data.queue || [];
+          if (!isLocalSeeking) {
+            localStatus.value.position = data.position;
+          }
+          if (Date.now() - lastLocalVolumeChangeTime > 3000) {
+            localStatus.value.volume = data.volume;
+          }
+        }
+      } catch (err) {
+        console.error('로컬 상태 조회 실패:', err);
+      }
+    };
+
+    const toggleSelectLocalFile = (filePath) => {
+      const idx = selectedLocalPaths.value.indexOf(filePath);
+      if (idx >= 0) {
+        selectedLocalPaths.value.splice(idx, 1);
+      } else {
+        selectedLocalPaths.value.push(filePath);
+      }
+    };
+
+    const toggleSelectAllLocalFiles = () => {
+      const files = localBrowse.value.files || [];
+      const allSelected = files.length > 0 && files.every(f => selectedLocalPaths.value.includes(f.path));
+      selectedLocalPaths.value = allSelected ? [] : files.map(f => f.path);
+    };
+
+    const playLocalPaths = async (paths, mode = 'replace', startIndex = 0) => {
+      if (!paths || !paths.length || localLoading.value) return;
+      localLoading.value = true;
+      try {
+        const res = await fetch('/api/local/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths, mode, start_index: startIndex })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '로컬 음악 재생에 실패했습니다.');
+          return;
+        }
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+        await fetchYouTubeStatus();
+        await fetchRadioStatus();
+        refreshIcons();
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        localLoading.value = false;
+      }
+    };
+
+    const playSelectedLocalFiles = async (mode = 'replace') => {
+      if (!selectedLocalPaths.value.length) return;
+      await playLocalPaths([...selectedLocalPaths.value], mode);
+      selectedLocalPaths.value = [];
+    };
+
+    const playCurrentLocalFolder = async (mode = 'replace') => {
+      if (!localBrowse.value.path) return;
+      await playLocalPaths([localBrowse.value.path], mode);
+    };
+
+    const toggleLocalPause = async () => {
+      try {
+        await fetch('/api/local/pause', { method: 'POST' });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+        refreshIcons();
+      } catch (err) {
+        console.error('로컬 일시정지 토글 실패:', err);
+      }
+    };
+
+    const stopLocalPlayback = async () => {
+      try {
+        await fetch('/api/local/stop', { method: 'POST' });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+        refreshIcons();
+      } catch (err) {
+        console.error('로컬 재생 중지 실패:', err);
+      }
+    };
+
+    const nextLocalTrack = async () => {
+      try {
+        await fetch('/api/local/next', { method: 'POST' });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+      } catch (err) {
+        console.error('다음 곡 실패:', err);
+      }
+    };
+
+    const prevLocalTrack = async () => {
+      try {
+        await fetch('/api/local/prev', { method: 'POST' });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+      } catch (err) {
+        console.error('이전 곡 실패:', err);
+      }
+    };
+
+    const jumpLocalQueue = async (index) => {
+      try {
+        await fetch('/api/local/queue/jump', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ index })
+        });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+        refreshIcons();
+      } catch (err) {
+        console.error('트랙 이동 실패:', err);
+      }
+    };
+
+    const removeLocalQueueItem = async (index) => {
+      try {
+        await fetch('/api/local/queue/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ index })
+        });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+      } catch (err) {
+        console.error('목록 항목 삭제 실패:', err);
+      }
+    };
+
+    const clearLocalQueue = async () => {
+      try {
+        await fetch('/api/local/queue/clear', { method: 'POST' });
+        await fetchLocalStatus();
+        await fetchAudioStatus();
+      } catch (err) {
+        console.error('목록 비우기 실패:', err);
+      }
+    };
+
+    const toggleLocalShuffle = async () => {
+      try {
+        const res = await fetch('/api/local/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shuffle: !localStatus.value.shuffle })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          localStatus.value.shuffle = !!data.shuffle;
+        }
+      } catch (err) {
+        console.error('셔플 전환 실패:', err);
+      }
+    };
+
+    const cycleLocalRepeat = async () => {
+      const order = ['off', 'all', 'one'];
+      const next = order[(order.indexOf(localStatus.value.repeat) + 1) % order.length];
+      try {
+        const res = await fetch('/api/local/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repeat: next })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          localStatus.value.repeat = data.repeat || next;
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('반복 모드 전환 실패:', err);
+      }
+    };
+
+    const onLocalSeekInput = () => {
+      isLocalSeeking = true;
+    };
+
+    const applyLocalSeek = async () => {
+      try {
+        await fetch('/api/local/seek', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ position: parseFloat(localStatus.value.position) || 0 })
+        });
+      } catch (err) {
+        console.error('로컬 탐색 실패:', err);
+      } finally {
+        isLocalSeeking = false;
+      }
+    };
+
+    const onLocalVolumeInput = () => {
+      lastLocalVolumeChangeTime = Date.now();
+      if (localVolumeTimeout) clearTimeout(localVolumeTimeout);
+      localVolumeTimeout = setTimeout(() => {
+        applyLocalVolume();
+      }, 150);
+    };
+
+    const applyLocalVolume = async () => {
+      lastLocalVolumeChangeTime = Date.now();
+      try {
+        await fetch('/api/local/volume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volume: parseInt(localStatus.value.volume, 10) })
+        });
+      } catch (err) {
+        console.error('로컬 볼륨 변경 실패:', err);
+      }
+    };
+
     // Tab 및 모달 변경 감지
     watch([activeTab, adminAuthenticated, showPowerModal, showSshModal, showHostnameModal, showAdminLoginModal, radioCategoryFilter, youtubeActiveSubtab, licenseTab], () => {
       if (activeTab.value === 'audio') {
         fetchAudioStatus();
       } else if (activeTab.value === 'bluetooth') {
         fetchBluetoothStatus();
+      } else if (activeTab.value === 'local') {
+        fetchLocalDevices();
+        fetchLocalStatus();
       } else if (activeTab.value === 'services') {
         fetchServices();
-      } else if (activeTab.value === 'system' && adminAuthenticated.value && system.value.mcp_auth_enabled) {
-        fetchMcpToken();
+        if (adminAuthenticated.value && system.value.mcp_auth_enabled) {
+          fetchMcpToken();
+        }
       }
       refreshIcons();
       nextTick(updateNavScrollable);
     });
 
     onMounted(async () => {
+      applyTheme(themeMode.value);
+      if (window.matchMedia) {
+        const mq = window.matchMedia('(prefers-color-scheme: light)');
+        const onSchemeChange = () => {
+          if (themeMode.value === 'system') {
+            applyTheme('system');
+          }
+        };
+        if (mq.addEventListener) mq.addEventListener('change', onSchemeChange);
+      }
+
       renderLucideSafely();
       nextTick(updateNavScrollable);
       window.addEventListener('resize', updateNavScrollable);
@@ -1816,17 +2231,24 @@ createApp({
       await fetchRadioStatus();
       await fetchYouTubeStatus();
       await fetchYouTubeHistory();
+      await fetchLocalDevices();
+      await fetchLocalStatus();
       await fetchUpdateStatus();
       await fetchSystemInfo();
       await fetchLicenses();
 
       refreshIcons();
 
-      // 1초 주기 실시간 타임바 업데이트 (유튜브 재생 중일 때)
+      // 1초 주기 실시간 타임바 업데이트 (유튜브 및 로컬 음악 재생 중일 때)
       setInterval(() => {
         if (youtubeStatus.value.is_playing && !youtubeStatus.value.is_paused && !isUserSeeking) {
           if (youtubeStatus.value.duration > 0 && youtubeStatus.value.position < youtubeStatus.value.duration) {
             youtubeStatus.value.position += 1;
+          }
+        }
+        if (localStatus.value.is_playing && !localStatus.value.is_paused && !isLocalSeeking) {
+          if (localStatus.value.duration > 0 && localStatus.value.position < localStatus.value.duration) {
+            localStatus.value.position += 1;
           }
         }
       }, 1000);
@@ -1837,14 +2259,17 @@ createApp({
         fetchAudioStatus();
         fetchRadioStatus();
         fetchYouTubeStatus();
+        fetchLocalStatus();
         fetchSystemInfo();
       }, 5000);
 
-      // 블루투스 탭 활성 중 3초 주기 장치 목록/연결 상태 자동 동기화
+      // 블루투스/로컬 탭 활성 중 3초 주기 장치 목록 자동 동기화
       setInterval(() => {
         if (document.visibilityState === 'hidden') return;
         if (activeTab.value === 'bluetooth' && !isScanning.value && !isPairingMac.value) {
           fetchBluetoothStatus();
+        } else if (activeTab.value === 'local') {
+          fetchLocalDevices();
         }
       }, 3000);
 
@@ -1854,8 +2279,11 @@ createApp({
           fetchAudioStatus();
           fetchRadioStatus();
           fetchYouTubeStatus();
+          fetchLocalStatus();
           if (activeTab.value === 'bluetooth') {
             fetchBluetoothStatus();
+          } else if (activeTab.value === 'local') {
+            fetchLocalDevices();
           } else if (activeTab.value === 'system') {
             fetchSystemInfo();
           }
@@ -2005,7 +2433,38 @@ createApp({
       fetchUpdateStatus,
       runTerminalTask,
       fetchSystemInfo,
-      triggerSystemAction
+      triggerSystemAction,
+      themeMode,
+      themeIcon,
+      themeTitle,
+      cycleTheme,
+      localDevices,
+      localStatus,
+      localBrowse,
+      selectedLocalPaths,
+      localLoading,
+      fetchLocalDevices,
+      mountUsbDevice,
+      unmountUsbDevice,
+      browseLocalPath,
+      toggleSelectLocalFile,
+      toggleSelectAllLocalFiles,
+      playLocalPaths,
+      playSelectedLocalFiles,
+      playCurrentLocalFolder,
+      toggleLocalPause,
+      stopLocalPlayback,
+      nextLocalTrack,
+      prevLocalTrack,
+      jumpLocalQueue,
+      removeLocalQueueItem,
+      clearLocalQueue,
+      toggleLocalShuffle,
+      cycleLocalRepeat,
+      onLocalSeekInput,
+      applyLocalSeek,
+      onLocalVolumeInput,
+      applyLocalVolume
     };
   }
 }).mount('#app');

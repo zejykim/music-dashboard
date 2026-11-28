@@ -28,6 +28,7 @@ class RadioChannel(BaseModel):
 class RadioStatus(BaseModel):
     is_playing: bool
     is_paused: bool = False
+    is_loading: bool = False
     current_channel_id: Optional[str] = None
     current_channel_name: Optional[str] = None
     current_broadcaster: Optional[str] = None
@@ -220,6 +221,8 @@ _radio_process: Optional[asyncio.subprocess.Process] = None
 _radio_volume: int = 100
 _radio_muted: bool = False
 _radio_paused: bool = False
+_is_loading_radio: bool = False
+_loading_channel_name: str = ""
 
 def _fetch_json(url: str, timeout: float = 4.0, headers: Optional[Dict[str, str]] = None) -> Optional[dict]:
     try:
@@ -393,6 +396,7 @@ async def get_radio_status():
     return RadioStatus(
         is_playing=playing,
         is_paused=_radio_paused if playing else False,
+        is_loading=_is_loading_radio,
         current_channel_id=_current_channel_id,
         current_channel_name=cur_name,
         current_broadcaster=cur_bc,
@@ -402,123 +406,135 @@ async def get_radio_status():
 
 @router.post("/play")
 async def play_channel(req: RadioPlayRequest):
-    global _radio_process, _current_channel_id, _last_channel_id, _last_played_at, _radio_volume, _radio_muted, _radio_paused
+    global _radio_process, _current_channel_id, _last_channel_id, _last_played_at, _radio_volume, _radio_muted, _radio_paused, _is_loading_radio, _loading_channel_name
 
     target_channel = next((ch for ch in CHANNELS if ch["id"] == req.channel_id), None)
     if not target_channel:
         raise HTTPException(status_code=404, detail="요청한 라디오 채널을 찾을 수 없습니다.")
 
-    from app.routers import audio
-    auto_switch = audio.is_auto_switch_enabled()
-    crossfade_from = (
-        await audio.get_active_source_for_switch(exclude="radio")
-        if auto_switch else None
-    )
-
-    # 1. 동적 스트리밍 주소 획득
-    stream_url = await resolve_stream_url(req.channel_id)
-    if not stream_url:
-        raise HTTPException(
-            status_code=502,
-            detail=f"{target_channel['name']} 방송국의 실시간 스트림 주소를 획득하지 못했습니다. 잠시 후 다시 시도해주세요."
+    _is_loading_radio = True
+    _loading_channel_name = target_channel["name"]
+    try:
+        from app.routers import audio
+        auto_switch = audio.is_auto_switch_enabled()
+        crossfade_from = (
+            await audio.get_active_source_for_switch(exclude="radio")
+            if auto_switch else None
         )
 
-    # 2. 기존 재생 중인 라디오 중지 및 (크로스페이드 대상이 아닐 때만) 유튜브 중지
-    await stop_current_radio()
-    if crossfade_from != "youtube":
-        try:
-            from app.routers.youtube import stop_current_youtube
-            await stop_current_youtube()
-        except Exception:
-            pass
-
-    # 저장된 내장 미디어(mpv) 소스 볼륨/음소거 동기화
-    try:
-        mpv_cfg = audio.load_source_volumes().get("mpv", {})
-        if "muted" in mpv_cfg:
-            _radio_muted = bool(mpv_cfg["muted"])
-    except Exception:
-        pass
-
-    _last_channel_id = req.channel_id
-    _last_played_at = time.time()
-    _radio_paused = False
-
-    if IS_WINDOWS:
-        _current_channel_id = req.channel_id
-        return {
-            "status": "ok",
-            "message": f"{target_channel['name']} 재생 시작 (Windows mock)",
-            "channel": target_channel,
-            "stream_url": stream_url
-        }
-
-    if auto_switch and crossfade_from:
-        if not await audio._is_source_still_active(crossfade_from):
-            crossfade_from = None
-
-    # 3. MPV 백그라운드 프로세스 실행 (PipeWire/Pulse 오디오 엔진으로 직접 스트리밍 디코딩)
-    if crossfade_from != "linein":
-        try:
-            await audio.suspend_linein_for_digital(wait_idle=True)
-        except Exception:
-            pass
-
-    try:
-        if os.path.exists(MPV_IPC_SOCKET):
-            os.remove(MPV_IPC_SOCKET)
-    except Exception:
-        pass
-
-    try:
-        if crossfade_from:
-            audio._current_crossfade_target = "radio"
-
-        initial_vol = 0 if crossfade_from else _radio_volume
-        mpv_args = [
-            "mpv",
-            "--no-video",
-            "--idle=no",
-            "--really-quiet",
-            f"--volume={initial_vol}",
-            f"--input-ipc-server={MPV_IPC_SOCKET}",
-            f"--title=인터넷 라디오 - {target_channel['name']}",
-        ]
-        if _radio_muted:
-            mpv_args.append("--mute=yes")
-        mpv_args.append(stream_url)
-
-        _radio_process = await asyncio.create_subprocess_exec(
-            *mpv_args,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL
-        )
-        _current_channel_id = req.channel_id
-
-        # 프로세스가 즉시 비정상 종료되는지 0.5초 대기 후 확인
-        await asyncio.sleep(0.5)
-        if _radio_process.returncode is not None:
-            _current_channel_id = None
-            raise HTTPException(status_code=500, detail="라디오 재생 엔진 구동에 실패했습니다.")
-
-        if crossfade_from:
-            await audio.start_crossfade_switch(
-                old_source=crossfade_from,
-                new_source="radio",
-                fade_in_new=True,
-                new_target_vol=_radio_volume,
+        # 1. 동적 스트리밍 주소 획득
+        stream_url = await resolve_stream_url(req.channel_id)
+        if not stream_url:
+            raise HTTPException(
+                status_code=502,
+                detail=f"{target_channel['name']} 방송국의 실시간 스트림 주소를 획득하지 못했습니다. 잠시 후 다시 시도해주세요."
             )
 
-        return {
-            "status": "ok",
-            "message": f"{target_channel['name']} 재생을 시작합니다.",
-            "channel": target_channel
-        }
-    except Exception as e:
-        if audio._current_crossfade_target == "radio":
-            audio._current_crossfade_target = None
+        # 2. 기존 재생 중인 라디오 중지 및 (크로스페이드 대상이 아닐 때만) 유튜브/로컬 중지
         await stop_current_radio()
-        raise HTTPException(status_code=500, detail=f"라디오 재생 실패: {str(e)}")
+        if crossfade_from != "youtube":
+            try:
+                from app.routers.youtube import stop_current_youtube
+                await stop_current_youtube()
+            except Exception:
+                pass
+        if crossfade_from != "local":
+            try:
+                from app.routers.local import stop_current_local
+                await stop_current_local()
+            except Exception:
+                pass
+
+        # 저장된 내장 미디어(mpv) 소스 볼륨/음소거 동기화
+        try:
+            mpv_cfg = audio.load_source_volumes().get("mpv", {})
+            if "muted" in mpv_cfg:
+                _radio_muted = bool(mpv_cfg["muted"])
+        except Exception:
+            pass
+
+        _last_channel_id = req.channel_id
+        _last_played_at = time.time()
+        _radio_paused = False
+
+        if IS_WINDOWS:
+            _current_channel_id = req.channel_id
+            return {
+                "status": "ok",
+                "message": f"{target_channel['name']} 재생 시작 (Windows mock)",
+                "channel": target_channel,
+                "stream_url": stream_url
+            }
+
+        if auto_switch and crossfade_from:
+            if not await audio._is_source_still_active(crossfade_from):
+                crossfade_from = None
+
+        # 3. MPV 백그라운드 프로세스 실행 (PipeWire/Pulse 오디오 엔진으로 직접 스트리밍 디코딩)
+        if crossfade_from != "linein":
+            try:
+                await audio.suspend_linein_for_digital(wait_idle=True)
+            except Exception:
+                pass
+
+        try:
+            if os.path.exists(MPV_IPC_SOCKET):
+                os.remove(MPV_IPC_SOCKET)
+        except Exception:
+            pass
+
+        try:
+            if crossfade_from:
+                audio._current_crossfade_target = "radio"
+
+            initial_vol = 0 if crossfade_from else _radio_volume
+            mpv_args = [
+                "mpv",
+                "--no-video",
+                "--idle=no",
+                "--really-quiet",
+                f"--volume={initial_vol}",
+                f"--input-ipc-server={MPV_IPC_SOCKET}",
+                f"--title=인터넷 라디오 - {target_channel['name']}",
+            ]
+            if _radio_muted:
+                mpv_args.append("--mute=yes")
+            mpv_args.append(stream_url)
+
+            _radio_process = await asyncio.create_subprocess_exec(
+                *mpv_args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL
+            )
+            _current_channel_id = req.channel_id
+
+            # 프로세스가 즉시 비정상 종료되는지 0.5초 대기 후 확인
+            await asyncio.sleep(0.5)
+            if _radio_process.returncode is not None:
+                _current_channel_id = None
+                raise HTTPException(status_code=500, detail="라디오 재생 엔진 구동에 실패했습니다.")
+
+            if crossfade_from:
+                await audio.start_crossfade_switch(
+                    old_source=crossfade_from,
+                    new_source="radio",
+                    fade_in_new=True,
+                    new_target_vol=_radio_volume,
+                )
+
+            return {
+                "status": "ok",
+                "message": f"{target_channel['name']} 재생을 시작합니다.",
+                "channel": target_channel
+            }
+        except Exception as e:
+            if audio._current_crossfade_target == "radio":
+                audio._current_crossfade_target = None
+            await stop_current_radio()
+            raise HTTPException(status_code=500, detail=f"라디오 재생 실패: {str(e)}")
+    finally:
+        _is_loading_radio = False
+        _loading_channel_name = ""
 
 @router.post("/pause")
 async def pause_channel():

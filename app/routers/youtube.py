@@ -41,20 +41,26 @@ class YouTubeSearchRequest(BaseModel):
 
 class YouTubePlayRequest(BaseModel):
     query: str  # URL, Video ID, or Search keyword
+    title: Optional[str] = None
+
 
 class YouTubeSeekRequest(BaseModel):
     position: float  # seconds
 
+
 class YouTubeVolumeRequest(BaseModel):
     volume: int  # 0 ~ 100
 
+
 class FavoriteToggleRequest(BaseModel):
     track: YouTubeTrack
+
 
 class YouTubeStatus(BaseModel):
     is_playing: bool
     is_paused: bool
     is_loading: bool = False
+    loading_title: str = ""
     track: Optional[YouTubeTrack] = None
     position: float = 0.0
     duration: float = 0.0
@@ -67,6 +73,7 @@ _last_played_at: float = 0.0
 _youtube_process: Optional[asyncio.subprocess.Process] = None
 _is_paused: bool = False
 _is_loading_play: bool = False
+_loading_title: str = ""
 _play_lock = asyncio.Lock()
 _youtube_volume: int = 100
 _cached_engine_version: str = ""
@@ -236,6 +243,7 @@ async def get_status():
             is_playing=False,
             is_paused=False,
             is_loading=_is_loading_play,
+            loading_title=_loading_title,
             track=None,
             position=0.0,
             duration=0.0,
@@ -262,6 +270,7 @@ async def get_status():
         is_playing=True,
         is_paused=_is_paused,
         is_loading=_is_loading_play,
+        loading_title=_loading_title,
         track=_current_track,
         position=position,
         duration=duration,
@@ -332,7 +341,7 @@ async def search_youtube(req: YouTubeSearchRequest) -> List[YouTubeSearchResult]
 
 @router.post("/play")
 async def play_youtube(req: YouTubePlayRequest):
-    global _youtube_process, _current_track, _last_played_at, _is_paused, _youtube_volume, _is_loading_play
+    global _youtube_process, _current_track, _last_played_at, _is_paused, _youtube_volume, _is_loading_play, _loading_title
 
     raw_query = req.query.strip()
     if not raw_query:
@@ -346,6 +355,7 @@ async def play_youtube(req: YouTubePlayRequest):
 
     async with _play_lock:
         _is_loading_play = True
+        _loading_title = (req.title or raw_query).strip()
         crossfade_from: Optional[str] = None
         try:
             from app.routers import audio
@@ -355,11 +365,17 @@ async def play_youtube(req: YouTubePlayRequest):
                 if auto_switch else None
             )
 
-            # 1. 인터넷 라디오가 켜져 있으면 자동 정지 (자동 전환 크로스페이드 대상이 아닐 때만 즉시 정지)
+            # 1. 인터넷 라디오 / 로컬 음악이 켜져 있으면 자동 정지 (크로스페이드 대상이 아닐 때만 즉시 정지)
             if crossfade_from != "radio":
                 try:
                     from app.routers.radio import stop_current_radio
                     await stop_current_radio()
+                except Exception:
+                    pass
+            if crossfade_from != "local":
+                try:
+                    from app.routers.local import stop_current_local
+                    await stop_current_local()
                 except Exception:
                     pass
 
@@ -524,6 +540,7 @@ async def play_youtube(req: YouTubePlayRequest):
             raise HTTPException(status_code=500, detail=f"유튜브 재생 실패: {str(e)}")
         finally:
             _is_loading_play = False
+            _loading_title = ""
 
 @router.post("/pause")
 async def toggle_pause():

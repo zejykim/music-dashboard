@@ -82,12 +82,12 @@ DEFAULT_SOURCES: Dict[str, Dict[str, Any]] = {
         "muted": False
     },
     "mpv": {
-        "name": "내장 미디어 (유튜브 / 라디오)",
-        "description": "유튜브 음악 및 인터넷 라디오 음량",
+        "name": "내장 미디어 (유튜브 / 라디오 / 로컬)",
+        "description": "유튜브 음악, 인터넷 라디오 및 로컬 음원 음량",
         "icon": "play-circle",
         "wireplumber_key": r"Output/Audio:application.name:mpv",
         "app_match": ["mpv", "mpv media player"],
-        "media_match": ["mpv-youtube", "인터넷 라디오"],
+        "media_match": ["mpv-youtube", "mpv-local", "인터넷 라디오"],
         "volume": 100,
         "muted": False
     },
@@ -954,8 +954,8 @@ def notify_linein_manual_control(action: str):
 
 
 async def _has_active_digital_playback(active_inputs: Optional[List[Dict[str, Any]]] = None) -> bool:
-    """Line-In 외 디지털 소스(유튜브, 라디오, AirPlay, DLNA, 유음 블루투스)의 활성 재생 여부 반환"""
-    from app.routers import youtube, radio
+    """Line-In 외 디지털 소스(유튜브, 라디오, 로컬 음악, AirPlay, DLNA, 유음 블루투스)의 활성 재생 여부 반환"""
+    from app.routers import youtube, radio, local
 
     yt_active = (
         youtube._current_track is not None
@@ -965,7 +965,7 @@ async def _has_active_digital_playback(active_inputs: Optional[List[Dict[str, An
             or (youtube._youtube_process is not None and youtube._youtube_process.returncode is None)
         )
     )
-    if yt_active or radio.is_mpv_running():
+    if yt_active or radio.is_mpv_running() or local.is_mpv_running():
         return True
 
     if active_inputs is None:
@@ -1058,7 +1058,7 @@ async def _reconcile_linein_auto_pause_once() -> bool:
 
 async def get_active_sources_for_switch(active_inputs: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """자동 전환(크로스페이드) 판별용 현재 활성 오디오 소스 목록 반환 (알림음 제외)"""
-    from app.routers import youtube, radio
+    from app.routers import youtube, radio, local
 
     active: List[str] = []
     yt_running = (
@@ -1071,6 +1071,9 @@ async def get_active_sources_for_switch(active_inputs: Optional[List[Dict[str, A
 
     if radio.is_mpv_running() and not radio._radio_paused:
         active.append("radio")
+
+    if local.is_mpv_running() and not local._is_paused:
+        active.append("local")
 
     if IS_WINDOWS:
         return active
@@ -1103,12 +1106,14 @@ async def get_active_source_for_switch(exclude: Optional[str] = None) -> Optiona
 
 
 async def _get_live_source_volume(source_id: str, active_inputs: Optional[List[Dict[str, Any]]] = None) -> int:
-    from app.routers import youtube, radio
+    from app.routers import youtube, radio, local
 
     if source_id == "youtube":
         return max(0, min(100, int(youtube._youtube_volume)))
     if source_id == "radio":
         return max(0, min(100, int(radio._radio_volume)))
+    if source_id == "local":
+        return max(0, min(100, int(local._local_volume)))
 
     if not IS_WINDOWS:
         if active_inputs is None:
@@ -1138,6 +1143,10 @@ async def _set_live_source_volume(
         from app.routers import radio
         await radio.send_mpv_command({"command": ["set_property", "volume", vol_clamped]})
         return
+    if source_id == "local":
+        from app.routers import local
+        await local.send_mpv_command({"command": ["set_property", "volume", vol_clamped]})
+        return
 
     if active_inputs is None:
         active_inputs = await get_active_sink_inputs()
@@ -1156,14 +1165,14 @@ async def _is_source_still_active(source_id: str, fresh_audible: bool = False) -
             _bt_audible_cache["ts"] = 0.0
         else:
             _linein_audible_cache["ts"] = 0.0
-    if source_id in ("youtube", "radio"):
+    if source_id in ("youtube", "radio", "local"):
         return source_id in await get_active_sources_for_switch(active_inputs=[])
     return source_id in await get_active_sources_for_switch()
 
 
 async def _restore_source_volume_record(source_id: str, vol: int) -> None:
     """크로스페이드 종료 후 소스 설정 볼륨 및 WirePlumber 저장 볼륨 복구"""
-    storage_key = "mpv" if source_id in ("youtube", "radio") else source_id
+    storage_key = "mpv" if source_id in ("youtube", "radio", "local") else source_id
     if storage_key not in DEFAULT_SOURCES:
         return
     saved = load_source_volumes()
@@ -1176,12 +1185,14 @@ async def _restore_source_volume_record(source_id: str, vol: int) -> None:
 
 
 async def _stop_source_for_switch(source_id: str) -> None:
-    from app.routers import youtube, radio
+    from app.routers import youtube, radio, local
 
     if source_id == "youtube":
         await youtube.stop_current_youtube()
     elif source_id == "radio":
         await radio.stop_current_radio()
+    elif source_id == "local":
+        await local.stop_current_local()
     elif source_id == "airplay":
         if not IS_WINDOWS:
             await run_cmd("systemctl --user restart shairport-sync.service", timeout=6.0)
@@ -1213,7 +1224,7 @@ async def run_crossfade_switch(
     """2초 크로스페이드 자동 전환 실행 (중간에 새 입력 중단 시 기존 입력 볼륨 복구 롤백)"""
     global _known_active_sources
     fading_keys = {old_source, new_source}
-    if old_source in ("youtube", "radio") or new_source in ("youtube", "radio"):
+    if old_source in ("youtube", "radio", "local") or new_source in ("youtube", "radio", "local"):
         fading_keys.add("mpv")
 
     _fading_sources.update(fading_keys)
@@ -1234,7 +1245,7 @@ async def run_crossfade_switch(
         for step in range(1, CROSSFADE_STEPS + 1):
             fresh = (step == CROSSFADE_STEPS)
             now_mono = time.monotonic()
-            should_check = fresh or (new_source in ("youtube", "radio")) or (now_mono - last_ext_check >= 0.25)
+            should_check = fresh or (new_source in ("youtube", "radio", "local")) or (now_mono - last_ext_check >= 0.25)
             if should_check:
                 last_ext_check = now_mono
                 if not await _is_source_still_active(new_source, fresh_audible=fresh):
@@ -1275,8 +1286,8 @@ async def run_crossfade_switch(
 
         await _stop_source_for_switch(old_source)
 
-        # 기존 소스 볼륨 저장값 복원 (youtube<->radio 간 mpv 키 공유 시 새 소스 볼륨 유지)
-        if not (old_source in ("youtube", "radio") and new_source in ("youtube", "radio")):
+        # 기존 소스 볼륨 저장값 복원 (youtube/radio/local 간 mpv 키 공유 시 새 소스 볼륨 유지)
+        if not (old_source in ("youtube", "radio", "local") and new_source in ("youtube", "radio", "local")):
             await _restore_source_volume_record(old_source, old_vol)
             if old_source in ("airplay", "dlna", "bluetooth", "linein"):
                 await _set_live_source_volume(old_source, old_vol)
@@ -2281,7 +2292,37 @@ async def _send_bluez_player_cmd(player_info: Dict[str, Any], method: str) -> bo
 
 async def get_transport_status(sources: List[AudioSourceInfo]) -> TransportStatus:
     """Determine the currently active audio source and available transport actions."""
-    from app.routers import youtube, radio
+    from app.routers import youtube, radio, local
+
+    # 0. Multi-user extraction / stream resolution loading banners
+    if getattr(youtube, "_is_loading_play", False):
+        lt = getattr(youtube, "_loading_title", "") or ""
+        msg = (
+            f"'{lt}' 오디오를 추출하고 있습니다. 잠시만 기다려주세요..."
+            if lt
+            else "유튜브 오디오를 추출하고 있습니다. 잠시만 기다려주세요..."
+        )
+        return TransportStatus(
+            active_source="youtube",
+            source_label="유튜브 음악 · 추출 중",
+            title=msg,
+            state="loading",
+            can_play=False,
+            can_pause=False,
+            can_stop=False,
+        )
+
+    if getattr(radio, "_is_loading_radio", False):
+        lc = getattr(radio, "_loading_channel_name", "") or "라디오"
+        return TransportStatus(
+            active_source="radio",
+            source_label="라디오 · 연결 중",
+            title=f"'{lc}' 스트림에 연결하고 있습니다. 잠시만 기다려주세요...",
+            state="loading",
+            can_play=False,
+            can_pause=False,
+            can_stop=False,
+        )
 
     # 1. YouTube Music (mpv)
     yt_running = (
@@ -2313,6 +2354,20 @@ async def get_transport_status(sources: List[AudioSourceInfo]) -> TransportStatu
             state="paused" if rad_paused else "playing",
             can_play=rad_paused,
             can_pause=not rad_paused,
+            can_stop=True,
+        )
+
+    # 2.5 Local USB Music (mpv)
+    if local.is_mpv_running() and local._queue and 0 <= local._current_index < len(local._queue):
+        cur_track = local._queue[local._current_index]
+        loc_paused = bool(local._is_paused)
+        return TransportStatus(
+            active_source="local",
+            source_label="로컬 음악",
+            title=cur_track.get("name") or "로컬 음원 재생 중",
+            state="paused" if loc_paused else "playing",
+            can_play=loc_paused,
+            can_pause=not loc_paused,
             can_stop=True,
         )
 
@@ -2387,6 +2442,21 @@ async def get_transport_status(sources: List[AudioSourceInfo]) -> TransportStatu
     # 6. Idle — advertise resumable track/channel if available
     last_yt_at = getattr(youtube, "_last_played_at", 0.0)
     last_rad_at = getattr(radio, "_last_played_at", 0.0)
+    last_loc_at = getattr(local, "_last_played_at", 0.0)
+    loc_queue = getattr(local, "_queue", [])
+    loc_idx = getattr(local, "_current_index", -1)
+
+    if last_loc_at > max(last_yt_at, last_rad_at) and loc_queue and 0 <= loc_idx < len(loc_queue):
+        return TransportStatus(
+            active_source="none",
+            source_label="대기 중 (로컬 음악)",
+            title=f"다시 재생 가능: {loc_queue[loc_idx].get('name', '')}",
+            state="stopped",
+            can_play=True,
+            can_pause=False,
+            can_stop=False,
+        )
+
     if last_yt_at >= last_rad_at and last_yt_at > 0:
         hist = youtube._load_history()
         recent = hist.get("recent", [])
@@ -2431,7 +2501,7 @@ async def control_transport(req: TransportActionRequest):
     if action not in ("play", "pause", "stop"):
         raise HTTPException(status_code=400, detail="유효하지 않은 제어 명령입니다. (play, pause, stop)")
 
-    from app.routers import youtube, radio
+    from app.routers import youtube, radio, local
 
     sources = await get_source_volumes_info()
     status = await get_transport_status(sources)
@@ -2462,6 +2532,19 @@ async def control_transport(req: TransportActionRequest):
         if action == "stop":
             await radio.stop_channel()
             return {"status": "ok", "source": "radio", "action": "stop"}
+
+    elif src == "local":
+        if action == "play":
+            if local._is_paused:
+                await local.toggle_local_pause()
+            return {"status": "ok", "source": "local", "action": "play"}
+        if action == "pause":
+            if not local._is_paused:
+                await local.toggle_local_pause()
+            return {"status": "ok", "source": "local", "action": "pause"}
+        if action == "stop":
+            await local.stop_local_playback()
+            return {"status": "ok", "source": "local", "action": "stop"}
 
     elif src == "bluetooth":
         bt_info = await _find_bluez_media_player()
@@ -2505,13 +2588,21 @@ async def control_transport(req: TransportActionRequest):
         if action == "stop":
             await youtube.stop_current_youtube()
             await radio.stop_current_radio()
+            await local.stop_current_local()
             return {"status": "ok", "source": "none", "action": "stop"}
         if action == "pause":
             return {"status": "ok", "source": "none", "action": "pause"}
 
-        # action == "play": resume most recently played YouTube track or Radio channel
+        # action == "play": resume most recently played Local, YouTube track or Radio channel
         last_yt_at = getattr(youtube, "_last_played_at", 0.0)
         last_rad_at = getattr(radio, "_last_played_at", 0.0)
+        last_loc_at = getattr(local, "_last_played_at", 0.0)
+        loc_queue = getattr(local, "_queue", [])
+        loc_idx = getattr(local, "_current_index", -1)
+
+        if last_loc_at > max(last_yt_at, last_rad_at) and loc_queue and 0 <= loc_idx < len(loc_queue):
+            await local.jump_local_queue(local.LocalQueueIndexRequest(index=loc_idx))
+            return {"status": "ok", "source": "local", "action": "play"}
 
         if last_yt_at >= last_rad_at and last_yt_at > 0:
             hist = youtube._load_history()

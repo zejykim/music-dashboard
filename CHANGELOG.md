@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-11-28
+
+### Added
+- **USB 로컬 음원 재생 (`로컬 음악` 탭)**: 연결된 USB 저장장치의 폴더와 음원 파일(`FLAC`, `WAV`, `MP3`, `M4A`, `AAC`, `OGG`, `OPUS`, `DSF` 등)을 탐색하고, 개별/다중 파일 선택 또는 하위 폴더를 포함한 폴더 단위 재귀 재생·재생목록 추가, 이전/다음 곡·셔플·반복·탐색(Seek)·볼륨 제어를 지원합니다.
+- **USB 자동 마운트 및 안전 제거(Unmount)**: `install.sh`에 `udev` 규칙과 전용 루트 헬퍼(`music-dashboard-usb-mount`)를 추가해 USB 메모리 연결·분리 시 장치 목록이 자동 갱신되며, 안전 제거 또는 분리 시 해당 USB의 재생 목록도 자동으로 정리됩니다.
+- **로컬 음악 MCP 도구 확장**: `local_get_status`, `local_list_devices`, `local_browse`, `local_play`, `local_control` 도구 5종을 추가했습니다(총 35개).
+- **다중 사용자용 추출·로딩 안내**: 유튜브 오디오 추출 또는 라디오 스트림 연결 중일 때 `오디오 제어` 탭의 `마스터 볼륨 제어` 카드 상단에도 진행 중 안내 문구를 표시해 여러 사용자가 동시에 접속해도 상태를 파악할 수 있습니다.
+- **라이트 / 다크 / 시스템 테마 전환**: 상단 헤더 전원 버튼 왼쪽에 원클릭 순환 테마 버튼(`시스템 설정` → `라이트` → `다크`)을 추가했으며 기본값은 OS 시스템 설정을 따릅니다.
+
+### Changed
+- **7개 탭 구조 개편**: `패키지 업데이트` 기능을 `시스템 정보` 탭의 `관리자 암호 관리` 아래로 통합하고(업그레이드 가능 개수 배지는 `시스템 정보` 탭으로 이동), `로컬 음악` 탭을 `시스템 서비스` 왼쪽에 배치했습니다.
+- **시스템 제어 카드 이동 및 헤더 간소화**: `SSH 원격 접속 관리`와 `MCP 서버 (Streamable HTTP)` 카드를 `시스템 서비스` 탭 상단으로 이동했고, 상단 헤더의 CPU 온도 배지를 제거했습니다. (`시스템 정보` 탭 내 CPU 온도 표시는 유지)
+
 ## [1.3.1] - 2026-11-28
 
 ### Added
@@ -82,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP MCP 서버**: AI 에이전트 연동을 위한 오디오·유튜브·라디오·블루투스·서비스·시스템 원격 제어 및 On/Off 관리
 - **자동 설치 및 Nginx 공존 구성**: systemd user service·lingering·sudoers 자동 설정(`install.sh`) 및 단독/다중 서비스 환경 자동 판별 Nginx 리버스 프록시 설정(`setup-nginx.sh`)
 
+[1.4.0]: https://github.com/zejykim/music-dashboard/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/zejykim/music-dashboard/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/zejykim/music-dashboard/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/zejykim/music-dashboard/compare/v1.1.0...v1.2.0

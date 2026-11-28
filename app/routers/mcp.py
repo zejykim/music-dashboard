@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.version import APP_VERSION
-from app.routers import audio, bluetooth, radio, services, system, youtube
+from app.routers import audio, bluetooth, local, radio, services, system, youtube
 from app.utils.auth import require_admin_session
 from app.utils.log import get_logger
 
@@ -537,6 +537,40 @@ async def _tool_system_get_info(args: Dict[str, Any]) -> Any:
     return await system.get_system_info()
 
 
+async def _tool_local_get_status(args: Dict[str, Any]) -> Any:
+    return await local.get_local_status()
+
+
+async def _tool_local_list_devices(args: Dict[str, Any]) -> Any:
+    return await local.get_local_devices()
+
+
+async def _tool_local_browse(args: Dict[str, Any]) -> Any:
+    path = args.get("path")
+    return await local.browse_local_directory(path=str(path) if path else None)
+
+
+async def _tool_local_play(args: Dict[str, Any]) -> Any:
+    raw_paths = args.get("paths") or []
+    paths = [str(p) for p in raw_paths]
+    mode = str(args.get("mode", "replace"))
+    start_index = int(args.get("start_index", 0))
+    return await local.play_local_paths(local.LocalPlayRequest(paths=paths, mode=mode, start_index=start_index))
+
+
+async def _tool_local_control(args: Dict[str, Any]) -> Any:
+    action = str(args["action"]).strip().lower()
+    if action == "pause":
+        return await local.toggle_local_pause()
+    if action == "stop":
+        return await local.stop_local_playback()
+    if action == "next":
+        return await local.next_local_track()
+    if action == "prev":
+        return await local.prev_local_track()
+    raise ValueError(f"Unsupported local action: {action}")
+
+
 ToolHandler = Callable[[Dict[str, Any]], Awaitable[Any]]
 
 MCP_TOOLS: List[Dict[str, Any]] = [
@@ -882,6 +916,81 @@ MCP_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
         "handler": _tool_system_get_info,
+    },
+    {
+        "name": "local_get_status",
+        "description": "현재 USB 로컬 음악 재생 상태, 재생목록(Queue), 현재 곡, 셔플/반복 모드 및 볼륨을 조회합니다.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        "handler": _tool_local_get_status,
+    },
+    {
+        "name": "local_list_devices",
+        "description": "서버에 연결된 USB 저장장치 및 마운트된 로컬 미디어 경로 목록을 조회합니다.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        "handler": _tool_local_list_devices,
+    },
+    {
+        "name": "local_browse",
+        "description": "마운트된 USB 저장장치의 폴더와 음원 파일 목록을 탐색합니다. path 생략 시 첫 번째 마운트 장치를 엽니다.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "탐색할 절대 폴더 경로 (생략 가능)"}
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        "handler": _tool_local_browse,
+    },
+    {
+        "name": "local_play",
+        "description": "선택한 로컬 음원 파일 또는 폴더(하위 폴더 포함 재귀 탐색)를 재생하거나 현재 재생목록에 추가합니다.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "재생/추가할 파일 또는 폴더 절대 경로 목록",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["replace", "append"],
+                    "default": "replace",
+                    "description": "replace: 목록 교체 후 바로 재생, append: 현재 목록 끝에 추가",
+                },
+                "start_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "replace 모드 시 시작 트랙 인덱스",
+                },
+            },
+            "required": ["paths"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+        "handler": _tool_local_play,
+    },
+    {
+        "name": "local_control",
+        "description": "로컬 음악 재생을 제어합니다 (pause, stop, next, prev).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["pause", "stop", "next", "prev"],
+                    "description": "실행할 동작",
+                }
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+        "handler": _tool_local_control,
     },
 ]
 

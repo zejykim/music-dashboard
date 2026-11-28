@@ -48,8 +48,23 @@ fi
 ./.venv/bin/pip install --upgrade pip
 ./.venv/bin/pip install -r requirements.txt
 
-echo "🔑 [3/6] 웹 관리용 Sudoers 및 호스트 이름 헬퍼 설정 중..."
+echo "🔑 [3/6] 웹 관리용 Sudoers, 호스트 이름 및 USB 마운트 헬퍼 설정 중..."
 sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-set-hostname" /usr/local/sbin/music-dashboard-set-hostname
+sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-usb-mount" /usr/local/sbin/music-dashboard-usb-mount
+
+USB_DEFAULT_TMP="$(mktemp /tmp/music_dashboard_usb_default.XXXXXX)"
+printf 'DASHBOARD_USER="%s"\n' "$CURRENT_USER" > "$USB_DEFAULT_TMP"
+sudo install -m 0644 -o root -g root "$USB_DEFAULT_TMP" /etc/default/music-dashboard-usb
+rm -f "$USB_DEFAULT_TMP"
+
+UDEV_USB_TMP="$(mktemp /tmp/music_dashboard_usb_udev.XXXXXX)"
+cat <<'EOF' > "$UDEV_USB_TMP"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/bin/systemd-run --no-block /usr/local/sbin/music-dashboard-usb-mount mount %k"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", RUN+="/usr/bin/systemd-run --no-block /usr/local/sbin/music-dashboard-usb-mount cleanup %k"
+EOF
+sudo install -m 0644 -o root -g root "$UDEV_USB_TMP" /etc/udev/rules.d/99-music-dashboard-usb.rules
+rm -f "$UDEV_USB_TMP"
+sudo udevadm control --reload-rules 2>/dev/null || true
 
 SUDOERS_FILE="/etc/sudoers.d/010_music_server_dashboard"
 SUDOERS_TMP="$(mktemp /tmp/music_dashboard_sudoers.XXXXXX)"
@@ -61,7 +76,8 @@ Cmnd_Alias MUSIC_APT  = /usr/bin/apt-get update, /usr/bin/apt-get -y -o * dist-u
 Cmnd_Alias MUSIC_PWR  = /sbin/reboot, /usr/sbin/reboot, /sbin/poweroff, /usr/sbin/poweroff
 Cmnd_Alias MUSIC_BT   = /usr/bin/l2ping -c 1 -t 1 *, /usr/sbin/l2ping -c 1 -t 1 *, /usr/bin/hcitool dc *, /usr/sbin/hcitool dc *
 Cmnd_Alias MUSIC_HOST = /usr/local/sbin/music-dashboard-set-hostname *
-$CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_SVC, MUSIC_APT, MUSIC_PWR, MUSIC_BT, MUSIC_HOST
+Cmnd_Alias MUSIC_USB  = /usr/local/sbin/music-dashboard-usb-mount *
+$CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_SVC, MUSIC_APT, MUSIC_PWR, MUSIC_BT, MUSIC_HOST, MUSIC_USB
 EOF
 sudo visudo -cf "$SUDOERS_TMP"
 sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"
