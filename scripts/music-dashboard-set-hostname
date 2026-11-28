@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 <hostname>" >&2
+    exit 2
+fi
+
+NEW_HOST="$1"
+if ! [[ "$NEW_HOST" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    echo "Invalid hostname: $NEW_HOST" >&2
+    exit 2
+fi
+
+OLD_HOST="$(hostname 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+
+TMP_HOSTS="$(mktemp /tmp/music-dashboard-hosts.XXXXXX)"
+trap 'rm -f "$TMP_HOSTS"' EXIT
+
+if [ -f /etc/hosts ]; then
+    awk -v old_host="$OLD_HOST" -v new_host="$NEW_HOST" '
+        BEGIN { replaced = 0 }
+        /^[[:space:]]*$/ || /^[[:space:]]*#/ { print; next }
+        $1 == "127.0.1.1" {
+            line = "127.0.1.1\t" new_host
+            for (i = 2; i <= NF; i++) {
+                h = tolower($i)
+                if (h != old_host && h != new_host) {
+                    line = line " " $i
+                }
+            }
+            print line
+            replaced = 1
+            next
+        }
+        { print }
+        END {
+            if (!replaced) {
+                print "127.0.1.1\t" new_host
+            }
+        }
+    ' /etc/hosts > "$TMP_HOSTS"
+else
+    printf "127.0.0.1\tlocalhost\n127.0.1.1\t%s\n" "$NEW_HOST" > "$TMP_HOSTS"
+fi
+
+install -m 0644 -o root -g root "$TMP_HOSTS" /etc/hosts
+hostnamectl set-hostname "$NEW_HOST"
+
+if systemctl is-active --quiet avahi-daemon; then
+    systemctl restart avahi-daemon
+fi

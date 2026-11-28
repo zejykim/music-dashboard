@@ -1,0 +1,1941 @@
+const { createApp, ref, computed, onMounted, nextTick, watch } = Vue;
+
+createApp({
+  setup() {
+    const activeTab = ref('audio');
+    const showPowerModal = ref(false);
+    const termOutput = ref(null);
+
+    const tabs = ref([
+      { id: 'audio', name: '오디오 제어', icon: 'volume-2' },
+      { id: 'youtube', name: '유튜브 음악', icon: 'play-square' },
+      { id: 'radio', name: '라디오', icon: 'radio' },
+      { id: 'bluetooth', name: '블루투스', icon: 'bluetooth' },
+      { id: 'services', name: '시스템 서비스', icon: 'cast' },
+      { id: 'updates', name: '패키지 업데이트', icon: 'refresh-cw', badge: 0 },
+      { id: 'system', name: '시스템 정보', icon: 'cpu' },
+    ]);
+
+    // 오디오 상태
+    const audio = ref({
+      volume: 50,
+      muted: false,
+      mono_enabled: false,
+      mono_available: false,
+      normalizer_enabled: false,
+      normalizer_available: false,
+      auto_switch_enabled: true,
+      current_sample_rate: null,
+      current_bit_depth: null,
+      current_format: null,
+      sinks: [],
+      sources: [],
+      default_sink_id: null,
+      default_sink_name: null,
+      streams: [],
+      active_streams: [],
+      bitperfect_rates: [44100, 48000, 88200, 96000, 192000],
+      transport: {
+        active_source: 'none',
+        source_label: '대기 중',
+        title: '재생 중인 미디어 없음',
+        state: 'stopped',
+        can_play: true,
+        can_pause: false,
+        can_stop: false
+      }
+    });
+    const isTransportLoading = ref(false);
+    const isMonoLoading = ref(false);
+    const isNormalizerLoading = ref(false);
+    const isAutoSwitchLoading = ref(false);
+
+    // 서비스 목록
+    const services = ref([]);
+
+    // 블루투스 상태
+    const bluetooth = ref({
+      powered: false,
+      discoverable: false,
+      pairable: false,
+      name: 'MusicBox',
+      devices: []
+    });
+
+    const isScanning = ref(false);
+    const scannedDevices = ref([]);
+    const isPairingMac = ref(null);
+    const hasScanned = ref(false);
+
+    // 인터넷 라디오 상태
+    const radioStatus = ref({
+      is_playing: false,
+      current_channel_id: null,
+      current_channel_name: null,
+      current_broadcaster: null,
+      volume: 100,
+      muted: false
+    });
+    const radioChannels = ref([]);
+    const radioCategoryFilter = ref('ALL');
+    const radioActionLoadingId = ref(null);
+    let radioVolumeTimeout = null;
+    let lastRadioVolumeChangeTime = 0;
+
+    const filteredRadioChannels = computed(() => {
+      if (!radioCategoryFilter.value || radioCategoryFilter.value === 'ALL') {
+        return radioChannels.value;
+      }
+      if (radioCategoryFilter.value === '기타') {
+        return radioChannels.value.filter(ch => ['기타', 'EBS', 'TBS', 'TBN'].includes(ch.broadcaster));
+      }
+      return radioChannels.value.filter(ch => ch.broadcaster === radioCategoryFilter.value);
+    });
+
+    const currentPlayingChannel = computed(() => {
+      if (!radioStatus.value.current_channel_id) return null;
+      return radioChannels.value.find(ch => ch.id === radioStatus.value.current_channel_id);
+    });
+
+    // 유튜브 음악 상태
+    const youtubeStatus = ref({
+      is_playing: false,
+      is_paused: false,
+      track: null,
+      position: 0.0,
+      duration: 0.0,
+      volume: 100,
+      engine_version: ''
+    });
+
+    const youtubeSearchQuery = ref('');
+    const youtubeSearchResults = ref([]);
+    const isSearchingYoutube = ref(false);
+    const isPlayLoading = ref(false);
+    const youtubeLoadingId = ref(null);
+    const youtubeHistory = ref({ recent: [], favorites: [] });
+    const youtubeActiveSubtab = ref('recent'); // 'search', 'recent', 'favorites'
+    const isUpdatingEngine = ref(false);
+    let isUserSeeking = false;
+    let lastYoutubeVolumeChangeTime = 0;
+    let youtubeVolumeTimeout = null;
+
+    const formatSeconds = (sec) => {
+      if (!sec || isNaN(sec)) return '00:00';
+      const totalSec = Math.floor(sec);
+      const m = Math.floor(totalSec / 60);
+      const s = totalSec % 60;
+      const h = Math.floor(m / 60);
+      const remM = m % 60;
+      if (h > 0) {
+        return `${h}:${remM.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+      }
+      return `${remM.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    };
+
+    const isTrackFavorite = (trackId) => {
+      if (!youtubeHistory.value.favorites) return false;
+      return youtubeHistory.value.favorites.some(f => f.id === trackId);
+    };
+
+    // 업데이트 상태
+    const updates = ref({
+      upgradable_count: 0,
+      packages: [],
+      reboot_required: false,
+      reboot_required_pkgs: []
+    });
+
+    // 시스템 상태
+    const system = ref({
+      hostname: 'MusicBox',
+      os_name: 'Linux Audio Server',
+      uptime: '',
+      cpu_percent: 0,
+      cpu_temp: null,
+      memory_total_mb: 0,
+      memory_used_mb: 0,
+      memory_percent: 0,
+      disk_total_gb: 0,
+      disk_used_gb: 0,
+      disk_percent: 0,
+      ip_addresses: {},
+      ssh_active: false,
+      ssh_enabled: false,
+      mcp_enabled: false,
+      mcp_port: 8100,
+      mcp_auth_enabled: false,
+      admin_default_password: true,
+      mdns_active: false,
+      service_user: '',
+      app_version: ''
+    });
+
+    // 관리자 메뉴 잠금/세션 상태 (기본 암호: 0000)
+    const ADMIN_TABS = ['services', 'updates', 'system'];
+    const isAdminTab = (tabId) => ADMIN_TABS.includes(tabId);
+    const adminToken = ref(sessionStorage.getItem('musicbox_admin_token') || '');
+    const adminAuthenticated = ref(false);
+    const adminDefaultPassword = ref(true);
+    const showAdminLoginModal = ref(false);
+    const adminLoginPassword = ref('');
+    const adminLoginError = ref('');
+    const adminLoginLoading = ref(false);
+    let pendingAdminAction = null;
+
+    const adminCurPassInput = ref('');
+    const adminNewPassInput = ref('');
+    const adminConfirmPassInput = ref('');
+    const adminPassChangeLoading = ref(false);
+    const adminPassChangeError = ref('');
+    const adminPassChangeSuccess = ref('');
+    const licenseTab = ref('summary'); // 'summary' | 'full'
+    const licenses = ref({
+      filename: 'THIRD_PARTY_LICENSES.md',
+      groups: [],
+      full_text: ''
+    });
+    const mcpToggleLoading = ref(false);
+    const mcpPortInput = ref(8100);
+    const mcpPortEditing = ref(false);
+    const mcpPortLoading = ref(false);
+    const mcpAuthLoading = ref(false);
+    const copiedUrl = ref('');
+    const mcpAuthToken = ref('');
+    const copiedToken = ref(false);
+
+    const showHostnameModal = ref(false);
+    const hostnameInput = ref('');
+    const hostnameLoading = ref(false);
+    const hostnameError = ref('');
+
+    const mcpEndpoints = computed(() => {
+      const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+      const port = Number(system.value.mcp_port || 8100);
+      const ipEntries = Object.entries(system.value.ip_addresses || {});
+      const ipUrls = ipEntries.map(([iface, ip]) => ({
+        iface,
+        ip,
+        mcp: `${proto}//${ip}:${port}/mcp`
+      }));
+
+      return { ipUrls };
+    });
+
+    const copyMcpUrl = async (url) => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        copiedUrl.value = url;
+        setTimeout(() => {
+          if (copiedUrl.value === url) copiedUrl.value = '';
+        }, 1800);
+      } catch (err) {
+        console.error('Failed to copy URL:', err);
+      }
+    };
+
+    // SSH 원격 접속 관리 모달 상태
+    const showSshModal = ref(false);
+    const sshTargetState = ref(false);
+    const sshPassword = ref('');
+    const sshLoading = ref(false);
+    const sshError = ref('');
+
+    // 터미널 관련
+    const terminalLogs = ref('');
+    const taskRunning = ref(false);
+    let ws = null;
+
+    // 아이콘 렌더링 헬퍼 (lucide.createIcons()의 전역 DOM 교체 및 Vue VDOM 충돌 방지를 위해 createElement 사용)
+    const iconSvgCache = {};
+    let isRenderingIcons = false;
+    const toLucidePascal = (name) =>
+      String(name || '').replace(/(\w)(\w*)(_|-|\s*)/g, (_, a, b) => a.toUpperCase() + b.toLowerCase());
+
+    const renderLucideSafely = () => {
+      if (!window.lucide || isRenderingIcons) return;
+      isRenderingIcons = true;
+      try {
+        const elements = document.querySelectorAll('i[data-lucide]');
+        elements.forEach((el) => {
+          const iconName = el.getAttribute('data-lucide');
+          if (!iconName) return;
+          if (el.getAttribute('data-rendered-icon') === iconName && el.querySelector('svg')) {
+            return;
+          }
+          let svgHtml = iconSvgCache[iconName];
+          if (!svgHtml) {
+            const pascal = toLucidePascal(iconName);
+            const iconDef = (window.lucide.icons && window.lucide.icons[pascal]) || window.lucide[pascal];
+            if (iconDef && typeof window.lucide.createElement === 'function') {
+              try {
+                const svg = window.lucide.createElement(iconDef);
+                if (svg) {
+                  svg.setAttribute('width', '100%');
+                  svg.setAttribute('height', '100%');
+                  svg.setAttribute('class', `lucide lucide-${iconName}`);
+                  svgHtml = svg.outerHTML;
+                  iconSvgCache[iconName] = svgHtml;
+                }
+              } catch (e) {
+                console.warn('Lucide render error:', iconName, e);
+              }
+            }
+          }
+          if (svgHtml) {
+            el.innerHTML = svgHtml;
+            el.setAttribute('data-rendered-icon', iconName);
+          }
+        });
+      } finally {
+        isRenderingIcons = false;
+      }
+    };
+
+    const refreshIcons = () => {
+      nextTick(() => {
+        renderLucideSafely();
+      });
+    };
+
+    // 1. Audio APIs
+    let volumeTimeout = null;
+    let lastVolumeChangeTime = 0;
+    const lastSourceVolumeChangeTimes = {};
+    const sourceVolumeTimeouts = {};
+
+    const fetchAudioStatus = async () => {
+      try {
+        const res = await fetch('/api/audio/status');
+        if (res.ok) {
+          const data = await res.json();
+          const prevSinkCount = audio.value.sinks ? audio.value.sinks.length : 0;
+          const prevSourceCount = audio.value.sources ? audio.value.sources.length : 0;
+          const prevMuted = audio.value.muted;
+
+          // 사용자가 마스터 볼륨을 조작한 직후(1.5초 이내)에는 슬라이더 튕김 방지
+          if (Date.now() - lastVolumeChangeTime < 1500) {
+            data.volume = audio.value.volume;
+          }
+
+          // 사용자가 입력 소스 볼륨을 조작한 직후(1.5초 이내)에는 해당 소스 슬라이더 튕김 방지
+          if (data.sources && audio.value.sources) {
+            data.sources.forEach(newSrc => {
+              const lastTime = lastSourceVolumeChangeTimes[newSrc.id] || 0;
+              if (Date.now() - lastTime < 1500) {
+                const existing = audio.value.sources.find(s => s.id === newSrc.id);
+                if (existing) {
+                  newSrc.volume = existing.volume;
+                }
+              }
+            });
+          }
+
+          audio.value = data;
+          if (
+            (data.sinks && data.sinks.length !== prevSinkCount) ||
+            (data.sources && data.sources.length !== prevSourceCount) ||
+            data.muted !== prevMuted
+          ) {
+            refreshIcons();
+          }
+        }
+      } catch (err) {
+        console.error('Failed to fetch audio status:', err);
+      }
+    };
+
+    const applyVolume = async () => {
+      lastVolumeChangeTime = Date.now();
+      if (volumeTimeout) {
+        clearTimeout(volumeTimeout);
+        volumeTimeout = null;
+      }
+      try {
+        await fetch('/api/audio/volume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volume: parseInt(audio.value.volume) })
+        });
+      } catch (err) {
+        console.error('Failed to set volume:', err);
+      }
+    };
+
+    const onVolumeInput = () => {
+      // 실시간 드래그 시 디바운스로 부드럽게 볼륨 반영
+      lastVolumeChangeTime = Date.now();
+      if (volumeTimeout) clearTimeout(volumeTimeout);
+      volumeTimeout = setTimeout(() => {
+        applyVolume();
+      }, 120);
+    };
+
+    const setPresetVolume = async (val) => {
+      audio.value.volume = val;
+      await applyVolume();
+    };
+
+    const toggleMute = async () => {
+      try {
+        await fetch('/api/audio/mute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ muted: !audio.value.muted })
+        });
+        audio.value.muted = !audio.value.muted;
+        refreshIcons();
+      } catch (err) {
+        console.error('Failed to toggle mute:', err);
+      }
+    };
+
+    const formatSampleRate = (rate) => {
+      if (!rate) return '';
+      const khz = Number(rate) / 1000;
+      if (isNaN(khz) || khz <= 0) return '';
+      return Number.isInteger(khz) ? `${khz} kHz` : `${parseFloat(khz.toFixed(1))} kHz`;
+    };
+
+    const toggleMono = async () => {
+      if (isMonoLoading.value) return;
+      isMonoLoading.value = true;
+      try {
+        const target = !audio.value.mono_enabled;
+        const res = await fetch('/api/audio/mono', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: target })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '모노/스테레오 전환에 실패했습니다.');
+          return;
+        }
+        audio.value.mono_enabled = !!data.mono_enabled;
+        await Promise.all([
+          fetchAudioStatus(),
+          fetchServices()
+        ]);
+        refreshIcons();
+      } catch (err) {
+        alert('모노/스테레오 전환 요청 실패: ' + err.message);
+      } finally {
+        isMonoLoading.value = false;
+      }
+    };
+
+    const toggleNormalizer = async () => {
+      if (isNormalizerLoading.value) return;
+      isNormalizerLoading.value = true;
+      try {
+        const target = !audio.value.normalizer_enabled;
+        const res = await fetch('/api/audio/normalizer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: target })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '볼륨 노멀라이저 전환에 실패했습니다.');
+          return;
+        }
+        audio.value.normalizer_enabled = !!data.normalizer_enabled;
+        await Promise.all([
+          fetchAudioStatus(),
+          fetchServices()
+        ]);
+        refreshIcons();
+      } catch (err) {
+        alert('볼륨 노멀라이저 전환 요청 실패: ' + err.message);
+      } finally {
+        isNormalizerLoading.value = false;
+      }
+    };
+
+    const toggleAutoSwitch = async () => {
+      if (isAutoSwitchLoading.value) return;
+      isAutoSwitchLoading.value = true;
+      try {
+        const target = !audio.value.auto_switch_enabled;
+        const res = await fetch('/api/audio/auto-switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: target })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '자동 전환 설정 변경에 실패했습니다.');
+          return;
+        }
+        audio.value.auto_switch_enabled = !!data.auto_switch_enabled;
+        await fetchAudioStatus();
+        refreshIcons();
+      } catch (err) {
+        alert('자동 전환 설정 요청 실패: ' + err.message);
+      } finally {
+        isAutoSwitchLoading.value = false;
+      }
+    };
+
+    const controlTransport = async (action) => {
+      if (isTransportLoading.value) return;
+      isTransportLoading.value = true;
+      try {
+        const res = await fetch('/api/audio/transport', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action })
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          console.warn('Transport control failed:', errData.detail || res.status);
+        }
+        await Promise.all([
+          fetchAudioStatus(),
+          fetchYouTubeStatus(),
+          fetchRadioStatus()
+        ]);
+        refreshIcons();
+      } catch (err) {
+        console.error(`Failed to execute transport action ${action}:`, err);
+      } finally {
+        isTransportLoading.value = false;
+      }
+    };
+
+    // 소스별 볼륨 제어 핸들러
+    const onSourceVolumeInput = (src) => {
+      lastSourceVolumeChangeTimes[src.id] = Date.now();
+      if (sourceVolumeTimeouts[src.id]) {
+        clearTimeout(sourceVolumeTimeouts[src.id]);
+      }
+      sourceVolumeTimeouts[src.id] = setTimeout(() => {
+        applySourceVolume(src);
+      }, 120);
+    };
+
+    const applySourceVolume = async (src) => {
+      lastSourceVolumeChangeTimes[src.id] = Date.now();
+      if (sourceVolumeTimeouts[src.id]) {
+        clearTimeout(sourceVolumeTimeouts[src.id]);
+        delete sourceVolumeTimeouts[src.id];
+      }
+      try {
+        await fetch(`/api/audio/sources/${src.id}/volume`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volume: parseInt(src.volume) })
+        });
+      } catch (err) {
+        console.error(`Failed to set source volume for ${src.id}:`, err);
+      }
+    };
+
+    const setSourcePresetVolume = async (src, val) => {
+      src.volume = val;
+      await applySourceVolume(src);
+    };
+
+    const toggleSourceMute = async (src) => {
+      try {
+        const targetMute = !src.muted;
+        await fetch(`/api/audio/sources/${src.id}/mute`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ muted: targetMute })
+        });
+        src.muted = targetMute;
+        refreshIcons();
+      } catch (err) {
+        console.error(`Failed to toggle source mute for ${src.id}:`, err);
+      }
+    };
+
+    const setDefaultSink = async (id) => {
+      try {
+        await fetch('/api/audio/sink/default', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        await fetchAudioStatus();
+      } catch (err) {
+        console.error('Failed to set default sink:', err);
+      }
+    };
+
+    // 2. Services APIs
+    const fetchServices = async () => {
+      try {
+        const res = await fetch('/api/services');
+        if (res.ok) {
+          services.value = await res.json();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('Failed to fetch services:', err);
+      }
+    };
+
+    const clearAdminSession = () => {
+      adminToken.value = '';
+      adminAuthenticated.value = false;
+      mcpAuthToken.value = '';
+      sessionStorage.removeItem('musicbox_admin_token');
+      if (isAdminTab(activeTab.value)) {
+        activeTab.value = 'audio';
+      }
+      showPowerModal.value = false;
+    };
+
+    const getAdminHeaders = (extra = {}) => {
+      const headers = { ...extra };
+      if (adminToken.value) {
+        headers['X-Admin-Token'] = adminToken.value;
+      }
+      return headers;
+    };
+
+    const fetchAdminAuthStatus = async () => {
+      try {
+        const res = await fetch('/api/system/admin/status', {
+          headers: getAdminHeaders()
+        });
+        if (res.ok) {
+          const data = await res.json();
+          adminAuthenticated.value = !!data.authenticated;
+          adminDefaultPassword.value = !!data.is_default_password;
+          if (!data.authenticated && adminToken.value) {
+            clearAdminSession();
+          }
+        }
+      } catch (err) {
+        console.error('Failed to fetch admin auth status:', err);
+      }
+    };
+
+    const promptAdminUnlock = (action = null, msg = '') => {
+      pendingAdminAction = action;
+      adminLoginPassword.value = '';
+      adminLoginError.value = msg;
+      showAdminLoginModal.value = true;
+      refreshIcons();
+      nextTick(() => {
+        const input = document.getElementById('admin-login-password-input');
+        if (input) input.focus();
+      });
+    };
+
+    const selectTab = (tabId) => {
+      if (isAdminTab(tabId) && !adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'tab', tabId });
+        return;
+      }
+      activeTab.value = tabId;
+    };
+
+    const openPowerMenu = () => {
+      if (!adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'power' });
+        return;
+      }
+      showPowerModal.value = true;
+    };
+
+    const closeAdminLoginModal = () => {
+      if (adminLoginLoading.value) return;
+      showAdminLoginModal.value = false;
+      adminLoginPassword.value = '';
+      adminLoginError.value = '';
+      pendingAdminAction = null;
+    };
+
+    const submitAdminLogin = async () => {
+      if (adminLoginLoading.value) return;
+      if (!adminLoginPassword.value) {
+        adminLoginError.value = '관리자 암호를 입력해주세요.';
+        return;
+      }
+      adminLoginLoading.value = true;
+      adminLoginError.value = '';
+      try {
+        const res = await fetch('/api/system/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: adminLoginPassword.value })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          adminLoginError.value = data.detail || '관리자 암호가 올바르지 않습니다.';
+          return;
+        }
+        adminToken.value = data.token || '';
+        sessionStorage.setItem('musicbox_admin_token', adminToken.value);
+        adminAuthenticated.value = true;
+        adminDefaultPassword.value = !!data.is_default_password;
+        showAdminLoginModal.value = false;
+        adminLoginPassword.value = '';
+
+        const actionToRun = pendingAdminAction;
+        pendingAdminAction = null;
+        if (actionToRun) {
+          if (actionToRun.type === 'tab') {
+            activeTab.value = actionToRun.tabId;
+            if (actionToRun.tabId === 'system' && system.value.mcp_auth_enabled) {
+              fetchMcpToken();
+            }
+          } else if (actionToRun.type === 'power') {
+            showPowerModal.value = true;
+          } else if (actionToRun.type === 'hostname') {
+            openHostnameModal();
+          }
+        }
+        refreshIcons();
+      } catch (err) {
+        adminLoginError.value = '인증 요청 실패: ' + err.message;
+      } finally {
+        adminLoginLoading.value = false;
+      }
+    };
+
+    const logoutAdmin = async () => {
+      try {
+        await fetch('/api/system/admin/logout', {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+      } catch (err) {
+        console.error('Admin logout error:', err);
+      } finally {
+        clearAdminSession();
+        refreshIcons();
+      }
+    };
+
+    const submitAdminPasswordChange = async () => {
+      if (adminPassChangeLoading.value) return;
+      adminPassChangeError.value = '';
+      adminPassChangeSuccess.value = '';
+
+      if (!adminCurPassInput.value || !adminNewPassInput.value) {
+        adminPassChangeError.value = '현재 암호와 새 암호를 모두 입력해주세요.';
+        return;
+      }
+      if (adminNewPassInput.value.length < 4 || adminNewPassInput.value.length > 128) {
+        adminPassChangeError.value = '새 암호는 4~128자여야 합니다.';
+        return;
+      }
+      if (adminNewPassInput.value !== adminConfirmPassInput.value) {
+        adminPassChangeError.value = '새 암호와 확인 입력이 일치하지 않습니다.';
+        return;
+      }
+
+      adminPassChangeLoading.value = true;
+      try {
+        const res = await fetch('/api/system/admin/password', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            current_password: adminCurPassInput.value,
+            new_password: adminNewPassInput.value
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 && data.detail === '관리자 인증이 필요합니다.') {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'system' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        if (!res.ok) {
+          adminPassChangeError.value = data.detail || '관리자 암호 변경에 실패했습니다.';
+          return;
+        }
+        if (data.token) {
+          adminToken.value = data.token;
+          sessionStorage.setItem('musicbox_admin_token', data.token);
+        }
+        adminDefaultPassword.value = false;
+        system.value.admin_default_password = false;
+        adminCurPassInput.value = '';
+        adminNewPassInput.value = '';
+        adminConfirmPassInput.value = '';
+        adminPassChangeSuccess.value = '관리자 암호가 변경되었습니다.';
+        refreshIcons();
+      } catch (err) {
+        adminPassChangeError.value = '요청 실패: ' + err.message;
+      } finally {
+        adminPassChangeLoading.value = false;
+      }
+    };
+
+    const controlService = async (serviceId, action) => {
+      if (!adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'tab', tabId: 'services' });
+        return;
+      }
+      try {
+        const res = await fetch(`/api/services/${serviceId}/${action}`, {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        if (res.ok) {
+          await fetchServices();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          alert(data.detail || '서비스 제어에 실패했습니다.');
+        }
+      } catch (err) {
+        alert('서비스 제어 실패: ' + err.message);
+      }
+    };
+
+    // 3. Bluetooth APIs
+    let isBluetoothFetching = false;
+    const fetchBluetoothStatus = async () => {
+      if (isBluetoothFetching) return;
+      isBluetoothFetching = true;
+      try {
+        const res = await fetch('/api/bluetooth/status');
+        if (res.ok) {
+          const data = await res.json();
+          bluetooth.value = data;
+          if (scannedDevices.value.length > 0 && Array.isArray(data.devices)) {
+            const pairedSet = new Set(
+              data.devices.filter(d => d.paired).map(d => (d.mac || '').toUpperCase())
+            );
+            if (pairedSet.size > 0) {
+              scannedDevices.value = scannedDevices.value.filter(
+                d => !pairedSet.has((d.mac || '').toUpperCase())
+              );
+            }
+          }
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('Failed to fetch bluetooth:', err);
+      } finally {
+        isBluetoothFetching = false;
+      }
+    };
+
+    const toggleBluetoothDiscoverable = async () => {
+      try {
+        const target = !bluetooth.value.discoverable;
+        const res = await fetch('/api/bluetooth/discoverable', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: target })
+        });
+        if (res.ok) {
+          bluetooth.value.discoverable = target;
+          bluetooth.value.pairable = target;
+          await fetchBluetoothStatus();
+        }
+      } catch (err) {
+        console.error('Failed to toggle discoverable:', err);
+      }
+    };
+
+    const connectBluetoothDevice = async (mac) => {
+      try {
+        const res = await fetch('/api/bluetooth/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        await fetchBluetoothStatus();
+      } catch (err) {
+        alert('블루투스 연결 실패: ' + err.message);
+      }
+    };
+
+    const disconnectBluetoothDevice = async (mac) => {
+      try {
+        await fetch('/api/bluetooth/disconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac })
+        });
+        await fetchBluetoothStatus();
+      } catch (err) {
+        alert('연결 해제 실패: ' + err.message);
+      }
+    };
+
+    const removeBluetoothDevice = async (mac) => {
+      if (!confirm('이 블루투스 기기를 목록에서 삭제하시겠습니까?')) return;
+      try {
+        await fetch('/api/bluetooth/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac })
+        });
+        await fetchBluetoothStatus();
+      } catch (err) {
+        alert('기기 삭제 실패: ' + err.message);
+      }
+    };
+
+    const scanBluetoothDevices = async () => {
+      isScanning.value = true;
+      hasScanned.value = true;
+      scannedDevices.value = [];
+      try {
+        const res = await fetch('/api/bluetooth/scan', {
+          method: 'POST'
+        });
+        if (res.ok) {
+          const data = await res.json();
+          scannedDevices.value = data.devices || [];
+          refreshIcons();
+        } else {
+          alert('주변 기기 검색 실패: ' + (await res.text()));
+        }
+      } catch (err) {
+        alert('주변 기기 검색 중 오류 발생: ' + err.message);
+      } finally {
+        isScanning.value = false;
+        refreshIcons();
+      }
+    };
+
+    const pairAndConnectDevice = async (mac) => {
+      isPairingMac.value = mac;
+      try {
+        const res = await fetch('/api/bluetooth/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || '페어링에 실패했습니다.');
+        }
+
+        if (data.status === 'connected') {
+          scannedDevices.value = scannedDevices.value.filter(d => d.mac !== mac);
+        } else if (data.message) {
+          alert(data.message);
+        }
+        await fetchBluetoothStatus();
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        isPairingMac.value = null;
+        refreshIcons();
+      }
+    };
+
+    // 4. Updates & WebSocket Runner
+    const fetchUpdateStatus = async () => {
+      try {
+        const res = await fetch('/api/updates/status');
+        if (res.ok) {
+          const data = await res.json();
+          updates.value = data;
+          // 탭 뱃지 갱신
+          const updateTab = tabs.value.find(t => t.id === 'updates');
+          if (updateTab) {
+            updateTab.badge = data.upgradable_count;
+          }
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('Failed to fetch update status:', err);
+      }
+    };
+
+    const runTerminalTask = (action) => {
+      if (taskRunning.value) return;
+
+      taskRunning.value = true;
+      terminalLogs.value = `>>> [작업 시작: ${action}]\n`;
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/api/updates/ws/run`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ action, token: adminToken.value }));
+      };
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'start') {
+          terminalLogs.value += `$ ${msg.command}\n----------------------------------------\n`;
+        } else if (msg.type === 'log') {
+          terminalLogs.value += msg.data;
+          nextTick(() => {
+            if (termOutput.value) {
+              termOutput.value.scrollTop = termOutput.value.scrollHeight;
+            }
+          });
+        } else if (msg.type === 'done') {
+          terminalLogs.value += `\n----------------------------------------\n>>> 작업 완료 (코드: ${msg.returncode})\n`;
+          if (msg.reboot_required) {
+            const pkgText = (msg.reboot_required_pkgs && msg.reboot_required_pkgs.length > 0)
+              ? ` (${msg.reboot_required_pkgs.join(', ')})`
+              : '';
+            terminalLogs.value += `⚠️ 변경 사항을 적용하려면 시스템 재부팅이 필요합니다.${pkgText}\n`;
+          }
+          taskRunning.value = false;
+          fetchUpdateStatus();
+          nextTick(() => {
+            if (termOutput.value) {
+              termOutput.value.scrollTop = termOutput.value.scrollHeight;
+            }
+          });
+          if ((action === 'apt_upgrade' || action === 'apt_dist_upgrade') && msg.reboot_required) {
+            alert('업그레이드가 완료되었습니다.\n커널 또는 주요 시스템 패키지가 업데이트되어 재부팅이 필요합니다.\n상단 안내 배너의 [지금 재부팅] 버튼 또는 전원 메뉴를 이용해 주세요.');
+          }
+        } else if (msg.type === 'error') {
+          terminalLogs.value += `\n[오류 발생]: ${msg.message}\n`;
+          taskRunning.value = false;
+          if (msg.code === 'auth_required') {
+            clearAdminSession();
+            promptAdminUnlock({ type: 'tab', tabId: 'updates' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          }
+        }
+      };
+
+      ws.onerror = (err) => {
+        terminalLogs.value += `\n[WebSocket 오류 발생]\n`;
+        taskRunning.value = false;
+      };
+
+      ws.onclose = () => {
+        taskRunning.value = false;
+      };
+    };
+
+    // 5. System APIs
+    const fetchSystemInfo = async () => {
+      try {
+        const res = await fetch('/api/system/info');
+        if (res.ok) {
+          const prevTempNull = system.value.cpu_temp === null;
+          const data = await res.json();
+          system.value = data;
+          if (typeof data.admin_default_password === 'boolean') {
+            adminDefaultPassword.value = data.admin_default_password;
+          }
+          if (!mcpPortEditing.value && !mcpPortLoading.value && data.mcp_port) {
+            mcpPortInput.value = data.mcp_port;
+          }
+          if (activeTab.value === 'system' && adminAuthenticated.value && data.mcp_auth_enabled && !mcpAuthToken.value) {
+            fetchMcpToken();
+          }
+          if ((data.cpu_temp === null) !== prevTempNull) {
+            refreshIcons();
+          }
+        }
+      } catch (err) {
+        console.error('Failed to fetch system info:', err);
+      }
+    };
+
+    const fetchLicenses = async () => {
+      try {
+        const res = await fetch('/api/system/licenses');
+        if (res.ok) {
+          licenses.value = await res.json();
+        }
+      } catch (err) {
+        console.error('Failed to fetch licenses:', err);
+      }
+    };
+
+    const triggerSystemAction = async (action) => {
+      if (!adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'power' });
+        return;
+      }
+      const confirmText = action === 'reboot' ? '시스템을 재부팅하시겠습니까?' : '시스템을 완전히 종료하시겠습니까?';
+      if (!confirm(confirmText)) return;
+
+      try {
+        const res = await fetch(`/api/system/${action}`, {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'power' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || '작업 실패');
+          return;
+        }
+        alert(action === 'reboot' ? '재부팅 명령이 전송되었습니다. 잠시 후 새로고침하세요.' : '시스템 종료 명령이 전송되었습니다.');
+        showPowerModal.value = false;
+      } catch (err) {
+        alert('작업 실패: ' + err.message);
+      }
+    };
+
+    // SSH 원격 접속 제어
+    const openSshModal = (targetState) => {
+      sshTargetState.value = targetState;
+      sshPassword.value = '';
+      sshError.value = '';
+      showSshModal.value = true;
+      nextTick(() => {
+        const input = document.getElementById('ssh-password-input');
+        if (input) input.focus();
+      });
+    };
+
+    const closeSshModal = () => {
+      if (sshLoading.value) return;
+      showSshModal.value = false;
+      sshPassword.value = '';
+      sshError.value = '';
+    };
+
+    const submitSshToggle = async () => {
+      if (!sshPassword.value) {
+        sshError.value = '비밀번호를 입력해주세요.';
+        return;
+      }
+      sshLoading.value = true;
+      sshError.value = '';
+      try {
+        const res = await fetch('/api/system/ssh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: sshTargetState.value,
+            password: sshPassword.value
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          sshError.value = data.detail || 'SSH 설정 변경에 실패했습니다.';
+          sshLoading.value = false;
+          return;
+        }
+        system.value.ssh_active = data.ssh_active;
+        system.value.ssh_enabled = data.ssh_enabled;
+        showSshModal.value = false;
+        sshPassword.value = '';
+        await fetchSystemInfo();
+        refreshIcons();
+      } catch (err) {
+        sshError.value = '요청 중 오류가 발생했습니다: ' + err.message;
+      } finally {
+        sshLoading.value = false;
+      }
+    };
+
+    // 호스트 이름 변경 모달 제어 (대시보드 관리자 세션 기반)
+    const openHostnameModal = () => {
+      if (!adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'hostname' });
+        return;
+      }
+      hostnameInput.value = system.value.hostname || '';
+      hostnameError.value = '';
+      showHostnameModal.value = true;
+      refreshIcons();
+      nextTick(() => {
+        const input = document.getElementById('hostname-edit-input');
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+    };
+
+    const closeHostnameModal = () => {
+      if (hostnameLoading.value) return;
+      showHostnameModal.value = false;
+      hostnameError.value = '';
+    };
+
+    const submitHostnameChange = async () => {
+      const nextHost = (hostnameInput.value || '').trim().toLowerCase();
+      if (!nextHost) {
+        hostnameError.value = '새 호스트 이름을 입력해주세요.';
+        return;
+      }
+      hostnameLoading.value = true;
+      hostnameError.value = '';
+      try {
+        const res = await fetch('/api/system/hostname', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ hostname: nextHost })
+        });
+        if (res.status === 401) {
+          showHostnameModal.value = false;
+          clearAdminSession();
+          promptAdminUnlock({ type: 'hostname' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          hostnameError.value = data.detail || '호스트 이름 변경에 실패했습니다.';
+          return;
+        }
+        system.value.hostname = data.hostname || nextHost;
+        showHostnameModal.value = false;
+        await fetchSystemInfo();
+        refreshIcons();
+      } catch (err) {
+        hostnameError.value = '요청 중 오류가 발생했습니다: ' + err.message;
+      } finally {
+        hostnameLoading.value = false;
+      }
+    };
+
+    // MCP 서버 On/Off, 포트 및 Bearer 토큰 제어 (대시보드 관리자 세션 기반)
+    const fetchMcpToken = async () => {
+      if (!adminAuthenticated.value) return;
+      try {
+        const res = await fetch('/api/mcp/token', {
+          headers: getAdminHeaders()
+        });
+        if (res.ok) {
+          const data = await res.json();
+          system.value.mcp_auth_enabled = !!data.auth_enabled;
+          mcpAuthToken.value = data.auth_token || '';
+        }
+      } catch (err) {
+        console.error('Failed to fetch MCP token:', err);
+      }
+    };
+
+    const copyMcpToken = async () => {
+      if (!mcpAuthToken.value) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(mcpAuthToken.value);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = mcpAuthToken.value;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        copiedToken.value = true;
+        refreshIcons();
+        setTimeout(() => {
+          copiedToken.value = false;
+          refreshIcons();
+        }, 1800);
+      } catch (err) {
+        alert('복사 실패: ' + err.message);
+      }
+    };
+
+    const _applyMcpResponse = async (data) => {
+      if (typeof data.enabled === 'boolean') {
+        system.value.mcp_enabled = data.enabled;
+      }
+      if (data.port) {
+        system.value.mcp_port = data.port;
+        mcpPortInput.value = data.port;
+        mcpPortEditing.value = false;
+      }
+      if (typeof data.auth_enabled === 'boolean') {
+        system.value.mcp_auth_enabled = data.auth_enabled;
+      }
+      if (typeof data.auth_token === 'string') {
+        mcpAuthToken.value = data.auth_token;
+      }
+      await fetchSystemInfo();
+      refreshIcons();
+    };
+
+    const _handleMcpAdmin401 = () => {
+      clearAdminSession();
+      promptAdminUnlock({ type: 'tab', tabId: 'system' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+    };
+
+    const toggleMcpServer = async (targetState) => {
+      if (mcpToggleLoading.value) return;
+      mcpToggleLoading.value = true;
+      try {
+        const res = await fetch('/api/mcp/toggle', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ enabled: !!targetState })
+        });
+        if (res.status === 401) {
+          _handleMcpAdmin401();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'MCP 서버 상태 변경에 실패했습니다.');
+          return;
+        }
+        await _applyMcpResponse(data);
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        mcpToggleLoading.value = false;
+      }
+    };
+
+    const applyMcpPort = async () => {
+      if (mcpPortLoading.value) return;
+      const parsed = parseInt(mcpPortInput.value, 10);
+      if (Number.isNaN(parsed) || parsed < 1024 || parsed > 65535) {
+        alert('MCP 포트 번호는 1024 ~ 65535 사이의 숫자를 입력해주세요.');
+        mcpPortInput.value = system.value.mcp_port || 8100;
+        return;
+      }
+      if (parsed === Number(system.value.mcp_port || 8100)) {
+        mcpPortEditing.value = false;
+        return;
+      }
+      mcpPortLoading.value = true;
+      try {
+        const res = await fetch('/api/mcp/port', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ port: parsed })
+        });
+        if (res.status === 401) {
+          _handleMcpAdmin401();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'MCP 포트 변경에 실패했습니다.');
+          mcpPortInput.value = system.value.mcp_port || 8100;
+          return;
+        }
+        await _applyMcpResponse(data);
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+        mcpPortInput.value = system.value.mcp_port || 8100;
+      } finally {
+        mcpPortLoading.value = false;
+      }
+    };
+
+    const toggleMcpAuth = async (targetState) => {
+      if (mcpAuthLoading.value) return;
+      mcpAuthLoading.value = true;
+      try {
+        const res = await fetch('/api/mcp/auth', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ enabled: !!targetState })
+        });
+        if (res.status === 401) {
+          _handleMcpAdmin401();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'MCP 토큰 인증 설정 변경에 실패했습니다.');
+          return;
+        }
+        await _applyMcpResponse(data);
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        mcpAuthLoading.value = false;
+      }
+    };
+
+    const regenerateMcpToken = async () => {
+      if (mcpAuthLoading.value) return;
+      if (!confirm('기존 MCP Bearer 토큰은 즉시 무효화됩니다. 새 토큰을 발급하시겠습니까?')) return;
+      mcpAuthLoading.value = true;
+      try {
+        const res = await fetch('/api/mcp/token/regenerate', {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          _handleMcpAdmin401();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'MCP 토큰 재발급에 실패했습니다.');
+          return;
+        }
+        await _applyMcpResponse(data);
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        mcpAuthLoading.value = false;
+      }
+    };
+
+    // 6. 인터넷 라디오 APIs
+    const fetchRadioChannels = async () => {
+      try {
+        const res = await fetch('/api/radio/channels');
+        if (res.ok) {
+          radioChannels.value = await res.json();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('라디오 채널 목록 조회 실패:', err);
+      }
+    };
+
+    const fetchRadioStatus = async () => {
+      try {
+        const res = await fetch('/api/radio/status');
+        if (res.ok) {
+          const data = await res.json();
+          if (Date.now() - lastRadioVolumeChangeTime > 3000) {
+            radioStatus.value.volume = data.volume;
+          }
+          radioStatus.value.is_playing = data.is_playing;
+          radioStatus.value.current_channel_id = data.current_channel_id;
+          radioStatus.value.current_channel_name = data.current_channel_name;
+          radioStatus.value.current_broadcaster = data.current_broadcaster;
+          radioStatus.value.muted = data.muted;
+        }
+      } catch (err) {
+        console.error('라디오 상태 조회 실패:', err);
+      }
+    };
+
+    const playRadioChannel = async (channelId) => {
+      if (radioActionLoadingId.value) return;
+      radioActionLoadingId.value = channelId;
+      try {
+        const res = await fetch('/api/radio/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel_id: channelId })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.detail || '라디오 재생 시작에 실패했습니다.');
+        } else {
+          await fetchRadioStatus();
+          await fetchAudioStatus();
+        }
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        radioActionLoadingId.value = null;
+        refreshIcons();
+      }
+    };
+
+    const stopRadioChannel = async () => {
+      radioActionLoadingId.value = 'stop';
+      try {
+        const res = await fetch('/api/radio/stop', { method: 'POST' });
+        if (res.ok) {
+          await fetchRadioStatus();
+          await fetchAudioStatus();
+        }
+      } catch (err) {
+        console.error('라디오 중지 실패:', err);
+      } finally {
+        radioActionLoadingId.value = null;
+        refreshIcons();
+      }
+    };
+
+    const toggleRadioChannel = async (channel) => {
+      if (radioStatus.value.is_playing && radioStatus.value.current_channel_id === channel.id) {
+        await stopRadioChannel();
+      } else {
+        await playRadioChannel(channel.id);
+      }
+    };
+
+    const onRadioVolumeInput = () => {
+      lastRadioVolumeChangeTime = Date.now();
+      if (radioVolumeTimeout) clearTimeout(radioVolumeTimeout);
+      radioVolumeTimeout = setTimeout(() => {
+        applyRadioVolume();
+      }, 150);
+    };
+
+    const applyRadioVolume = async () => {
+      lastRadioVolumeChangeTime = Date.now();
+      try {
+        await fetch('/api/radio/volume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volume: parseInt(radioStatus.value.volume, 10) })
+        });
+      } catch (err) {
+        console.error('라디오 볼륨 변경 실패:', err);
+      }
+    };
+
+    // 7. 유튜브 음악 APIs
+    const fetchYouTubeStatus = async () => {
+      try {
+        const res = await fetch('/api/youtube/status');
+        if (res.ok) {
+          const data = await res.json();
+          youtubeStatus.value.is_playing = data.is_playing;
+          youtubeStatus.value.is_paused = data.is_paused;
+          youtubeStatus.value.track = data.track;
+          youtubeStatus.value.duration = data.duration;
+          youtubeStatus.value.engine_version = data.engine_version;
+          if (!isUserSeeking) {
+            youtubeStatus.value.position = data.position;
+          }
+          if (Date.now() - lastYoutubeVolumeChangeTime > 3000) {
+            youtubeStatus.value.volume = data.volume;
+          }
+        }
+      } catch (err) {
+        console.error('유튜브 상태 조회 실패:', err);
+      }
+    };
+
+    const fetchYouTubeHistory = async () => {
+      try {
+        const res = await fetch('/api/youtube/history');
+        if (res.ok) {
+          youtubeHistory.value = await res.json();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('유튜브 히스토리 조회 실패:', err);
+      }
+    };
+
+    const searchYouTube = async (customQuery = null) => {
+      const q = (customQuery || youtubeSearchQuery.value || '').trim();
+      if (!q) return;
+      isSearchingYoutube.value = true;
+      try {
+        const res = await fetch('/api/youtube/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: q, limit: 9 })
+        });
+        if (res.ok) {
+          youtubeSearchResults.value = await res.json();
+          youtubeActiveSubtab.value = 'search';
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('유튜브 검색 실패:', err);
+      } finally {
+        isSearchingYoutube.value = false;
+        refreshIcons();
+      }
+    };
+
+    const playYouTubeTrack = async (item) => {
+      // 다중 클릭 및 동시 요청 방지 (음악 중복 재생 및 고아 프로세스 원천 차단)
+      if (isPlayLoading.value) {
+        console.warn('YouTube playback already in progress. Ignoring duplicate click.');
+        return;
+      }
+
+      let query = '';
+      let targetId = 'play';
+      if (typeof item === 'string') {
+        query = item.trim();
+        targetId = query;
+      } else if (item && item.url) {
+        query = item.url;
+        targetId = item.id;
+      } else if (item && item.id) {
+        query = `https://www.youtube.com/watch?v=${item.id}`;
+        targetId = item.id;
+      }
+      if (!query) return;
+
+      isPlayLoading.value = true;
+      youtubeLoadingId.value = targetId;
+      try {
+        const res = await fetch('/api/youtube/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.detail || '유튜브 재생 시작에 실패했습니다.');
+        } else {
+          await fetchYouTubeStatus();
+          await fetchYouTubeHistory();
+          await fetchAudioStatus();
+          await fetchRadioStatus();
+        }
+      } catch (err) {
+        alert('요청 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        isPlayLoading.value = false;
+        youtubeLoadingId.value = null;
+        refreshIcons();
+      }
+    };
+
+    const toggleYouTubePause = async () => {
+      try {
+        const res = await fetch('/api/youtube/pause', { method: 'POST' });
+        if (res.ok) {
+          const data = await res.json();
+          youtubeStatus.value.is_paused = data.is_paused;
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('일시정지 토글 실패:', err);
+      }
+    };
+
+    const stopYouTube = async () => {
+      try {
+        const res = await fetch('/api/youtube/stop', { method: 'POST' });
+        if (res.ok) {
+          youtubeStatus.value.is_playing = false;
+          youtubeStatus.value.is_paused = false;
+          youtubeStatus.value.track = null;
+          youtubeStatus.value.position = 0;
+          await fetchAudioStatus();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('유튜브 정지 실패:', err);
+      }
+    };
+
+    const onYouTubeSeekInput = () => {
+      isUserSeeking = true;
+    };
+
+    const applyYouTubeSeek = async () => {
+      try {
+        await fetch('/api/youtube/seek', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ position: parseFloat(youtubeStatus.value.position) })
+        });
+      } catch (err) {
+        console.error('탐색 실패:', err);
+      } finally {
+        setTimeout(() => {
+          isUserSeeking = false;
+        }, 500);
+      }
+    };
+
+    const onYouTubeVolumeInput = () => {
+      lastYoutubeVolumeChangeTime = Date.now();
+      if (youtubeVolumeTimeout) clearTimeout(youtubeVolumeTimeout);
+      youtubeVolumeTimeout = setTimeout(() => {
+        applyYouTubeVolume();
+      }, 150);
+    };
+
+    const applyYouTubeVolume = async () => {
+      lastYoutubeVolumeChangeTime = Date.now();
+      try {
+        await fetch('/api/youtube/volume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volume: parseInt(youtubeStatus.value.volume, 10) })
+        });
+      } catch (err) {
+        console.error('볼륨 조절 실패:', err);
+      }
+    };
+
+    const toggleYouTubeFavorite = async (track) => {
+      if (!track) return;
+      try {
+        const res = await fetch('/api/youtube/favorites', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ track })
+        });
+        if (res.ok) {
+          await fetchYouTubeHistory();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('즐겨찾기 토글 실패:', err);
+      }
+    };
+
+    const clearYouTubeHistory = async () => {
+      if (!confirm('최근 재생 목록을 모두 삭제하시겠습니까?')) return;
+      try {
+        const res = await fetch('/api/youtube/history', { method: 'DELETE' });
+        if (res.ok) {
+          await fetchYouTubeHistory();
+          refreshIcons();
+        }
+      } catch (err) {
+        console.error('히스토리 삭제 실패:', err);
+      }
+    };
+
+    const updateYouTubeEngine = async () => {
+      if (!confirm('yt-dlp 스트리밍 엔진을 최신 버전으로 업데이트하시겠습니까?\n(약 10~15초 소요될 수 있습니다.)')) return;
+      isUpdatingEngine.value = true;
+      try {
+        const res = await fetch('/api/youtube/engine/update', { method: 'POST' });
+        const data = await res.json();
+        alert(data.message || '업데이트가 완료되었습니다.');
+        youtubeStatus.value.engine_version = data.version || '';
+      } catch (err) {
+        alert('엔진 업데이트 중 오류가 발생했습니다: ' + err.message);
+      } finally {
+        isUpdatingEngine.value = false;
+        refreshIcons();
+      }
+    };
+
+    // Tab 및 모달 변경 감지
+    watch([activeTab, showPowerModal, showSshModal, showHostnameModal, showAdminLoginModal, radioCategoryFilter, youtubeActiveSubtab, licenseTab], () => {
+      if (activeTab.value === 'audio') {
+        fetchAudioStatus();
+      } else if (activeTab.value === 'bluetooth') {
+        fetchBluetoothStatus();
+      } else if (activeTab.value === 'services') {
+        fetchServices();
+      } else if (activeTab.value === 'system' && adminAuthenticated.value && system.value.mcp_auth_enabled) {
+        fetchMcpToken();
+      }
+      refreshIcons();
+    });
+
+    onMounted(async () => {
+      renderLucideSafely();
+
+      const appEl = document.getElementById('app');
+      if (appEl && window.MutationObserver) {
+        const iconObserver = new MutationObserver(() => {
+          renderLucideSafely();
+        });
+        iconObserver.observe(appEl, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-lucide']
+        });
+      }
+
+      await fetchAdminAuthStatus();
+      await fetchAudioStatus();
+      await fetchServices();
+      await fetchBluetoothStatus();
+      await fetchRadioChannels();
+      await fetchRadioStatus();
+      await fetchYouTubeStatus();
+      await fetchYouTubeHistory();
+      await fetchUpdateStatus();
+      await fetchSystemInfo();
+      await fetchLicenses();
+
+      refreshIcons();
+
+      // 1초 주기 실시간 타임바 업데이트 (유튜브 재생 중일 때)
+      setInterval(() => {
+        if (youtubeStatus.value.is_playing && !youtubeStatus.value.is_paused && !isUserSeeking) {
+          if (youtubeStatus.value.duration > 0 && youtubeStatus.value.position < youtubeStatus.value.duration) {
+            youtubeStatus.value.position += 1;
+          }
+        }
+      }, 1000);
+
+      // 5초 주기 백그라운드 폴링 (브라우저 비활성 탭 시 일시 중단)
+      setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        fetchAudioStatus();
+        fetchRadioStatus();
+        fetchYouTubeStatus();
+        fetchSystemInfo();
+      }, 5000);
+
+      // 블루투스 탭 활성 중 3초 주기 장치 목록/연결 상태 자동 동기화
+      setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        if (activeTab.value === 'bluetooth' && !isScanning.value && !isPairingMac.value) {
+          fetchBluetoothStatus();
+        }
+      }, 3000);
+
+      // 백그라운드에서 다시 포커스 복귀 시 즉시 상태 갱신
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          fetchAudioStatus();
+          fetchRadioStatus();
+          fetchYouTubeStatus();
+          if (activeTab.value === 'bluetooth') {
+            fetchBluetoothStatus();
+          } else if (activeTab.value === 'system') {
+            fetchSystemInfo();
+          }
+        }
+      });
+    });
+
+    return {
+      activeTab,
+      tabs,
+      isAdminTab,
+      adminAuthenticated,
+      adminDefaultPassword,
+      showAdminLoginModal,
+      adminLoginPassword,
+      adminLoginError,
+      adminLoginLoading,
+      adminCurPassInput,
+      adminNewPassInput,
+      adminConfirmPassInput,
+      adminPassChangeLoading,
+      adminPassChangeError,
+      adminPassChangeSuccess,
+      selectTab,
+      openPowerMenu,
+      closeAdminLoginModal,
+      submitAdminLogin,
+      logoutAdmin,
+      submitAdminPasswordChange,
+      showPowerModal,
+      showSshModal,
+      sshTargetState,
+      sshPassword,
+      sshLoading,
+      sshError,
+      mcpToggleLoading,
+      mcpPortInput,
+      mcpPortEditing,
+      mcpPortLoading,
+      mcpAuthLoading,
+      mcpEndpoints,
+      copiedUrl,
+      copyMcpUrl,
+      mcpAuthToken,
+      copiedToken,
+      copyMcpToken,
+      toggleMcpServer,
+      applyMcpPort,
+      toggleMcpAuth,
+      regenerateMcpToken,
+      openSshModal,
+      closeSshModal,
+      submitSshToggle,
+      showHostnameModal,
+      hostnameInput,
+      hostnameLoading,
+      hostnameError,
+      openHostnameModal,
+      closeHostnameModal,
+      submitHostnameChange,
+      termOutput,
+      audio,
+      services,
+      bluetooth,
+      radioStatus,
+      radioChannels,
+      radioCategoryFilter,
+      filteredRadioChannels,
+      currentPlayingChannel,
+      radioActionLoadingId,
+      fetchRadioChannels,
+      fetchRadioStatus,
+      playRadioChannel,
+      stopRadioChannel,
+      toggleRadioChannel,
+      onRadioVolumeInput,
+      applyRadioVolume,
+      youtubeStatus,
+      youtubeSearchQuery,
+      youtubeSearchResults,
+      isSearchingYoutube,
+      isPlayLoading,
+      youtubeLoadingId,
+      youtubeHistory,
+      youtubeActiveSubtab,
+      isUpdatingEngine,
+      formatSeconds,
+      isTrackFavorite,
+      fetchYouTubeStatus,
+      fetchYouTubeHistory,
+      searchYouTube,
+      playYouTubeTrack,
+      toggleYouTubePause,
+      stopYouTube,
+      onYouTubeSeekInput,
+      applyYouTubeSeek,
+      onYouTubeVolumeInput,
+      applyYouTubeVolume,
+      toggleYouTubeFavorite,
+      clearYouTubeHistory,
+      updateYouTubeEngine,
+      updates,
+      system,
+      licenseTab,
+      licenses,
+      fetchLicenses,
+      terminalLogs,
+      taskRunning,
+      onVolumeInput,
+      applyVolume,
+      setPresetVolume,
+      toggleMute,
+      isMonoLoading,
+      formatSampleRate,
+      toggleMono,
+      isNormalizerLoading,
+      toggleNormalizer,
+      isAutoSwitchLoading,
+      toggleAutoSwitch,
+      isTransportLoading,
+      controlTransport,
+      onSourceVolumeInput,
+      applySourceVolume,
+      setSourcePresetVolume,
+      toggleSourceMute,
+      setDefaultSink,
+      fetchAudioStatus,
+      fetchServices,
+      controlService,
+      bluetooth,
+      isScanning,
+      scannedDevices,
+      isPairingMac,
+      hasScanned,
+      fetchBluetoothStatus,
+      toggleBluetoothDiscoverable,
+      connectBluetoothDevice,
+      disconnectBluetoothDevice,
+      removeBluetoothDevice,
+      scanBluetoothDevices,
+      pairAndConnectDevice,
+      fetchUpdateStatus,
+      runTerminalTask,
+      fetchSystemInfo,
+      triggerSystemAction
+    };
+  }
+}).mount('#app');
+

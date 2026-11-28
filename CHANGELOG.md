@@ -1,0 +1,89 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.3.1] - 2026-11-28
+
+### Added
+- **관리 메뉴 잠금 및 대시보드 관리자 인증 범위 통합**: `시스템 서비스`, `패키지 업데이트`, `시스템 정보` 탭과 전원 관리·호스트 이름 변경·MCP 제어 진입 시 대시보드 관리자 암호(초기 기본값 `0000`, PBKDF2-SHA256 해시 저장) 세션을 사용하도록 통합했으며, `시스템 정보`의 `관리자 암호 관리` 카드에서 암호 변경 및 즉시 잠금을 지원합니다.
+- **무차별 대입(Brute-Force) 잠금 보호**: 관리자 암호 및 SSH 시스템 비밀번호 검증 시 연속 5회 실패하면 동일 IP를 5분간 차단(`429`)하고 응답 지연을 적용합니다.
+- **선택적 MCP Bearer 토큰 인증**: `MCP 서버 (Streamable HTTP)` 카드에 선택형 토큰 인증 토글(기본값: `꺼짐`), 토큰 복사 버튼, 토큰 재발급 기능을 추가했으며, 브라우저 `Origin` 헤더 검증을 적용했습니다.
+- **핵심 자동 테스트(`pytest`) 및 설치 보안·경로 보강**: 인증·MCP·호스트명·크로스페이드 검증용 테스트와 아키텍처별 LADSPA 플러그인 경로 자동 탐지·`sudoers` 최소 권한 검증(`visudo -cf`)·호스트 이름 변경 전용 루트 헬퍼(`music-dashboard-set-hostname`)를 추가했습니다.
+
+### Changed
+- **시스템 관리자 vs 대시보드 관리자 역할 분리 (Breaking Change)**:
+  - 리눅스 계정 비밀번호 인증은 오직 `SSH 원격 접속 관리`(`POST /api/system/ssh`)에만 사용하도록 범위를 명확히 분리했습니다.
+  - `POST /api/system/hostname`, `POST /api/mcp/toggle`, `POST /api/mcp/port`, `POST /api/mcp/auth`, `POST /api/mcp/token/regenerate`는 리눅스 비밀번호 대신 대시보드 관리자 세션 토큰(`X-Admin-Token`)으로 인증하도록 변경했습니다.
+- **보안 정책 강화**: 대시보드 메인 앱의 와일드카드 CORS 허용을 제거하고, Windows Mock 모드 테스트 비밀번호 하드코딩을 제거했으며, `install.sh`의 `sudoers` 권한을 관리 대상 시스템 서비스와 실제 사용 명령으로 축소했습니다.
+- **프론트엔드 버전 고정 및 폴링 최적화**: Vue(`3.5.13`) 및 Lucide(`0.469.0`) CDN 버전을 고정하고, 브라우저가 백그라운드 상태(`hidden`)일 때 주기적 API 폴링을 일시 중단하도록 개선했습니다.
+
+### Fixed
+- **관리자 잠금 해제 시 `확인 중...` 멈춤 현상 수정**: `lucide@0.469.0` 아이콘 렌더링 시 DOM 노드를 직접 교체해 Vue 언마운트 오류가 발생하던 문제를 요소 직접 생성 방식으로 수정했습니다.
+- **크로스페이드 중 블루투스 정지 버그 수정**: AVRCP 미지원 블루투스 기기 자동 전환 시 `run_cmd` 쉘 확장 미동작으로 음소거되지 않던 문제를 수정하고, 볼륨 설정 저장을 원자적 쓰기로 통일했습니다.
+
+## [1.3.0] - 2026-11-28
+
+### Added
+- **실시간 볼륨 노멀라이저**: `swh-plugins` 기반 실시간 음량 평준화(`normalizer-audio.service`) 지원과 `Mono` 출력과의 동시 사용, Bitperfect 상태 메시지 동적 전환을 추가했습니다.
+- **2초 크로스페이드 자동 전환 (기본값: ON)**: 재생 중인 소스가 있을 때 새 입력이 들어오면 기존 소스를 2초간 페이드아웃하며 자동 전환하고, 2초 이내 새 입력이 끊기거나 짧은 알림음인 경우 기존 출력을 자동 복구하며 기본 동시 믹싱 모드와 전환할 수 있습니다.
+- **외부 입력(Line-In) 볼륨 제어 및 자동 일시중지/복구**: `pipewire_patchbay.service`가 구성된 기기에서 `외부 입력 (Line-In)` 볼륨·음소거·중지(음소거) 제어를 자동 표시하며, 디지털 음원 재생 시 Bitperfect 클럭 전환을 위해 자동 일시중지한 뒤 유휴 5초 후 자동 재개합니다.
+- **웹 대시보드 호스트 이름 변경**: 상단 헤더의 편집 버튼에서 리눅스 계정 비밀번호 인증 후 호스트 이름을 변경할 수 있으며, AirPlay·DLNA·mDNS 기기 이름에도 즉시 반영됩니다(`POST /api/system/hostname`).
+- **MCP 전용 포트 설정 및 도구 확장**: MCP 서버 포트(기본 `8100`, `1024~65535` 범위)를 웹에서 변경해 전용 포트로 서비스할 수 있으며 `audio_set_normalizer`, `audio_set_auto_switch` 도구를 추가했습니다(총 30개).
+- **Developer 카드 추가**: `시스템 정보` 탭의 `오픈소스 라이선스 고지` 상단에 개발자 정보 카드를 추가했습니다.
+
+### Changed
+- **MCP 제어 보안 및 접속 주소 변경 (Breaking Change)**:
+  - `POST /api/mcp/toggle` 및 `POST /api/mcp/port` 호출 시 리눅스 계정 비밀번호(`password`) 인증이 필수로 변경되었습니다.
+  - MCP 접속 URL을 mDNS 제외 IP + 전용 포트(`http://<IP>:<PORT>/mcp`, 기본 `8100`) 기준으로 제공합니다.
+- **시스템 정보 탭 및 헤더 UI 재구성**: `Mono`·`노멀라이저`·`자동 전환` 버튼을 `시스템 정보` 탭의 1줄 3열 카드로 이동·통합하고 `SSH 원격 접속 관리`를 토글 스위치 형태로 통일했으며, 상단 헤더의 `온라인` 배지와 OS 이름을 제거했습니다.
+- **블루투스 연결 안정성 및 자동 동기화 개선**: 헤드리스 환경에서 PipeWire `Audio Sink` 프로필이 정상 등록되도록 개선하고, 페어링 검색 허용 시 `Discoverable`과 `Pairable`을 120초 타이머로 동시 적용하며, 블루투스 탭 3초 자동 동기화 및 실제 연결 상태 판별을 적용했습니다.
+
+### Fixed
+- **설치·Nginx 스크립트 및 모바일 UI 보정**: `install.sh`·`setup-nginx.sh`의 Nginx 설정 생성 및 경로 처리를 보완하고, 모바일·iOS 브라우저에서 DSP 상태 점과 정사각형 아이콘 버튼이 정상 표시되도록 보정했습니다.
+
+## [1.2.0] - 2026-11-27
+
+### Added
+- **PipeWire 네이티브 블루투스 오디오 지원**: 기존 BlueALSA 환경뿐 아니라 `libspa-0.2-bluetooth`(WirePlumber `a2dp_sink`) 및 `bt-agent.service` 기반 Linux PC 환경에서도 블루투스 소스 인식, 볼륨·음소거 제어, 연결 상태 판별이 자동으로 동작하도록 확장
+- **프로그램 버전 표시 및 오픈소스 라이선스 고지**: `시스템 정보` 탭 상단 카드에 프로그램 버전 표시를 추가하고, 하단에 `요약`과 `전문 보기 (THIRD_PARTY_LICENSES.md)`를 전환해 볼 수 있는 `오픈소스 라이선스 고지` 카드 및 조회 API(`GET /api/system/licenses`) 추가
+- **브라우저 탭 파비콘(Favicon) 제공**: 대시보드 로고와 통일된 벡터 아이콘을 브라우저 탭에 표시
+
+### Changed
+- **MCP 서버 최초 설치 기본값 변경**: 보안 강화를 위해 최초 설치 시 Streamable HTTP MCP 서버(`/mcp`)의 기본 상태를 `ON`에서 `OFF`로 변경 (`시스템 정보` 탭에서 필요 시 활성화)
+- **시스템 서비스 목록 환경 자동 적응**: `bluealsa.service`, `bluealsa-pipewire.service`, `bt-agent.service`가 실제 설치된 기기에서만 자동으로 표시되도록 개선
+- **Bitperfect 배지 및 UI 타이틀 간소화**: `Bitperfect 지원 클럭` 우측 배지에 중복되던 샘플링레이트를 제거하고 재생 비트 해상도만 표시하도록 정리했으며, 브라우저 타이틀을 `Music Dashboard`로 변경하고 블루투스 입력 소스 표시명을 `블루투스 오디오 (A2DP)`로 통합
+
+## [1.1.0] - 2026-11-26
+
+### Added
+- **모노 다운믹스(`Mono`) 출력 전환**: `오디오 제어` 탭 마스터 볼륨 카드에 `Mono` ON/OFF 토글 버튼 및 출력 장치 `Mono 경유` 배지 추가 (재부팅 후 상태 유지, 볼륨·음소거 동기화, 다중 출력 장치 전환 시 모노 유지 지원)
+- **실시간 DAC 클럭·해상도 및 스트림 포맷 표시**: `Bitperfect 지원 클럭` 카드에 현재 DAC 출력 비트 해상도·클럭 배지와 활성 클럭 하이라이트 추가, `현재 오디오 스트림` 카드에 스트림별 원본 포맷(bit · kHz) 표기 추가
+- **시스템 서비스 확장**: `시스템 서비스` 탭에 `mono-audio.service` 및 해당 유닛이 설치된 PC에서만 자동 표시되는 조건부 `pipewire_patchbay.service` 추가
+- **MCP 도구 메타데이터 및 모노 제어 확장**: `audio_set_mono` 도구 추가 및 전체 28개 MCP 도구에 `annotations`(`readOnlyHint`, `destructiveHint`, `idempotentHint`) 제공
+
+### Changed
+- **SSH 인증 사용자명 동적 표시**: SSH 원격 접속 관리 모달에서 고정 계정명 대신 현재 대시보드 실행 계정명을 동적으로 표시하도록 개선
+- **KBS 라디오 공식 API 직접 호출**: KBS 인터넷 라디오 스트림 조회 시 제3자 프록시를 거치지 않고 KBS 공식 온에어 API를 직접 호출하도록 변경
+- **MCP 인터페이스 표준화 (Breaking Change)**:
+  - Streamable HTTP(`/mcp`) 전송만 제공하도록 일원화하고 레거시 HTTP+SSE 엔드포인트(`/sse`, `/mcp/sse`, `/messages`, `/mcp/messages`) 제거
+  - 오디오 제어 도구 6종 이름을 도메인 접두사 규칙에 맞게 변경 (`audio_get_status`, `audio_set_master_volume`, `audio_set_master_mute`, `audio_set_default_sink`, `audio_set_source_volume`, `audio_set_source_mute`)
+  - 도구 실행 실패 시(`isError: true`) 원인 코드와 복구 힌트를 담은 구조화된 JSON 형식으로 반환하도록 변경
+
+### Removed
+- **중복 MCP 상태 카드 제거**: `시스템 서비스` 탭에 있던 MCP HTTP 서버 안내 카드를 제거하고 `시스템 정보` 탭으로 통합
+
+## [1.0.0] - 2026-11-24
+
+### Added
+- **7개 탭 기반 리눅스 오디오 서버 웹 대시보드**: 오디오 제어, 유튜브 음악(`yt-dlp` + `mpv`), 한국 인터넷 라디오 16채널, 블루투스 관리, systemd 서비스 제어, APT 패키지 업데이트 WebSocket 콘솔, 시스템 리소스·SSH·전원 관리
+- **HTTP MCP 서버**: AI 에이전트 연동을 위한 오디오·유튜브·라디오·블루투스·서비스·시스템 원격 제어 및 On/Off 관리
+- **자동 설치 및 Nginx 공존 구성**: systemd user service·lingering·sudoers 자동 설정(`install.sh`) 및 단독/다중 서비스 환경 자동 판별 Nginx 리버스 프록시 설정(`setup-nginx.sh`)
+
+[1.3.1]: https://github.com/zejykim/music-dashboard/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/zejykim/music-dashboard/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/zejykim/music-dashboard/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/zejykim/music-dashboard/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/zejykim/music-dashboard/releases/tag/v1.0.0
