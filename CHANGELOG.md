@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-11-29
+
+### Fixed
+- **AirPlay 재전환 시 무음 수정**: 블루투스 등으로 크로스페이드 전환된 뒤 AirPlay/DLNA를 다시 재생하면 볼륨이 0%로 시작해 소리가 나지 않던 문제를 수정했습니다.
+- **연결 해제된 AirPlay 오표시 수정**: 스마트폰 연결이 끊긴 AirPlay가 `마스터 볼륨 제어`와 `현재 오디오 스트림`에 재생 중으로 남아 블루투스·유튜브 재생 상태가 가려지던 문제를 수정했습니다.
+- **블루투스 정지 후 상태 잔존 수정**: PC에서 블루투스 재생을 정지해도 `마스터 볼륨 제어`에 블루투스가 남고 재생·중지 버튼이 모두 활성화되거나, 소리가 없는데 재생 중으로 표시되던 문제를 수정했습니다.
+
 ## [1.4.0] - 2026-11-28
 
 ### Added

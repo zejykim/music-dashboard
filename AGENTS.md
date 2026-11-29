@@ -54,7 +54,7 @@ music-dashboard/
   - `/tmp/mpv-youtube.sock`, `/tmp/mpv-radio.sock`, `/tmp/mpv-local.sock`: `mpv` JSON IPC Unix 소켓
 
 ## 3. 핵심 설계 원칙 및 제약사항
-- **버전 표기 규칙 (`app/version.py`)**: `APP_VERSION`을 단일 소스로 관리하며, 프로그램 내부(FastAPI, `/api/system/info`, MCP `SERVER_INFO`, UI)에는 `v` 없이(`1.4.0`) 표기하고 GitHub 릴리스 태그에만 `v` 접두사(`v1.4.0`)를 사용한다.
+- **버전 표기 규칙 (`app/version.py`)**: `APP_VERSION`을 단일 소스로 관리하며, 프로그램 내부(FastAPI, `/api/system/info`, MCP `SERVER_INFO`, UI)에는 `v` 없이(`1.4.1`) 표기하고 GitHub 릴리스 태그에만 `v` 접두사(`v1.4.1`)를 사용한다.
 - **Windows Mock 모드 분기**: [app/utils/cmd.py](app/utils/cmd.py)의 `IS_WINDOWS`가 `True`이면 각 라우터가 실제 Linux 명령을 호출하지 않고 Mock 응답/상태를 반환한다. 테스트 비밀번호가 필요할 경우 환경변수 `MUSIC_DASHBOARD_MOCK_PASSWORD`로만 주입한다(하드코딩 금지).
 - **관리자 세션 & 시스템 비밀번호 2계층 인증 (`app/utils/auth.py`, `app/routers/system.py`)**:
   - **시스템 관리자 (리눅스 계정 비밀번호)**: 오직 `SSH 원격 접속 ON/OFF`(`POST /api/system/ssh`)만 `verify_system_password()`(`sudo -k -S true`)로 리눅스 사용자 비밀번호를 검증한다.
@@ -82,6 +82,10 @@ music-dashboard/
   - `Mono` + `노멀라이저` 동시 활성화 시 오디오 체인은 `mono_downmix -> normalizer_sink -> 물리 DAC` 순서를 유지하며 `_dsp_lock`으로 직렬화한다.
   - `wpctl` 객체 ID와 `pactl` 싱크 인덱스는 서로 다를 수 있으므로, 출력 장치 전환(`set_default_sink`) 시 `wpctl inspect`의 `node.name`으로 매칭한다.
   - `get_audio_status()`는 블루투스/Line-In 무음 판별(`pw-record` 샘플링) 지연을 방지하기 위해 `get_active_sink_inputs()`를 1회만 호출하여 공유하고, DAC 실제 출력 포맷(`_get_dac_playback_format`)은 `/proc/asound/card*/pcm*p/sub*/hw_params`를 우선 조회한다.
+- **유휴 스트림·볼륨 잔존 방지 (`app/routers/audio.py`)**:
+  - `shairport-sync`는 연결 해제 후에도 `corked` 유휴 sink-input을 남기므로, AirPlay/DLNA는 `corked`이면 활성 소스·`active_streams`에서 제외한다(통합 트랜스포트가 AirPlay로 오표시되는 것을 방지).
+  - 크로스페이드 페이드아웃의 0%를 WirePlumber가 기억하므로, AirPlay/DLNA 정지(서비스 재시작) 후 재생성된 스트림을 `_restore_restarted_source_volume()`이 원래 볼륨으로 복원하고, 새 외부 소스가 0%로 진입하면 저장 볼륨으로 복구한다.
+  - 블루투스 트랜스포트는 PC의 AVRCP 상태(`playing`/`paused`)가 잔존해도 실제 오디오가 감지된 뒤 `BT_TRANSPORT_GRACE_SECONDS`(6초) 이내일 때만 표시한다.
 - **프론트엔드 Lucide 아이콘, 테마 & iOS WebKit 호환성**:
   - `lucide@0.469.0`의 `createIcons({ root })`는 `root` 옵션을 무시하고 전역 DOM의 `i[data-lucide]`를 직접 `replaceChild`하여 Vue VDOM 언마운트 오류를 일으키므로, [static/js/app.js](static/js/app.js)의 `renderLucideSafely()`는 `window.lucide.createElement()`로 SVG만 생성해 `i[data-lucide]` 내부에 안전하게 주입하고 `MutationObserver` 재진입을 가드한다.
   - 테마는 기본값 `system`(OS `prefers-color-scheme` 추적)으로 `<head>` 인라인 프리로드 스크립트와 `html.light-mode` CSS([static/css/style.css](static/css/style.css))를 통해 FOUC 없이 `시스템 → 라이트 → 다크` 원클릭 순환 전환한다.

@@ -47,6 +47,8 @@ _active_crossfade_task: Optional[asyncio.Task] = None
 _active_crossfade_lock = asyncio.Lock()
 _current_crossfade_target: Optional[str] = None
 _known_active_sources: List[str] = []
+_bt_last_audible_ts: float = -1000.0
+BT_TRANSPORT_GRACE_SECONDS = 6.0
 
 DEFAULT_SOURCES: Dict[str, Dict[str, Any]] = {
     "airplay": {
@@ -836,6 +838,9 @@ async def get_source_volumes_info(
 
             default_audible = False if k == "linein" else True
             is_active = bool(act_info.get("audible", default_audible))
+            # AirPlay/DLNA는 연결 해제 후에도 corked 상태의 유휴 스트림이 남으므로 활성으로 보지 않음
+            if k in ("airplay", "dlna") and act_info.get("corked"):
+                is_active = False
             results.append(AudioSourceInfo(
                 id=k,
                 name=v["name"],
@@ -1215,6 +1220,24 @@ async def _stop_source_for_switch(source_id: str) -> None:
         await suspend_linein_for_digital(wait_idle=False)
 
 
+async def _restore_restarted_source_volume(source_id: str, vol: int) -> None:
+    """서비스 재시작으로 재생성된 AirPlay/DLNA 스트림 볼륨을 복원 (WirePlumber가 페이드 중 0%를 기억하는 문제 방지)"""
+    if IS_WINDOWS:
+        return
+    found_rounds = 0
+    for _ in range(20):
+        inputs = await get_active_sink_inputs()
+        targets = [i for i in inputs if i.get("source_key") == source_id]
+        if targets:
+            for inp in targets:
+                if int(inp.get("volume", 100)) != vol:
+                    await _set_live_source_volume(source_id, vol, active_inputs=[inp])
+            found_rounds += 1
+            if found_rounds >= 3:
+                return
+        await asyncio.sleep(0.25)
+
+
 async def run_crossfade_switch(
     old_source: str,
     new_source: str,
@@ -1238,6 +1261,13 @@ async def run_crossfade_switch(
         if old_vol <= 0:
             old_vol = 100
         cur_old_vol = old_vol
+
+        # 새 외부 소스 스트림이 이전 페이드로 0%를 기억해 무음으로 시작하는 경우 저장 볼륨으로 복구
+        if not fade_in_new and new_source in ("airplay", "dlna", "bluetooth", "linein"):
+            new_live = await _get_live_source_volume(new_source)
+            saved_new = int(load_source_volumes().get(new_source, {}).get("volume", 100))
+            if new_live <= 0 and saved_new > 0:
+                await _set_live_source_volume(new_source, saved_new)
 
         step_dt = CROSSFADE_DURATION_SECONDS / CROSSFADE_STEPS
         fade_start = time.monotonic()
@@ -1289,7 +1319,9 @@ async def run_crossfade_switch(
         # 기존 소스 볼륨 저장값 복원 (youtube/radio/local 간 mpv 키 공유 시 새 소스 볼륨 유지)
         if not (old_source in ("youtube", "radio", "local") and new_source in ("youtube", "radio", "local")):
             await _restore_source_volume_record(old_source, old_vol)
-            if old_source in ("airplay", "dlna", "bluetooth", "linein"):
+            if old_source in ("airplay", "dlna"):
+                await _restore_restarted_source_volume(old_source, old_vol)
+            elif old_source in ("bluetooth", "linein"):
                 await _set_live_source_volume(old_source, old_vol)
 
         _known_active_sources = await get_active_sources_for_switch()
@@ -1543,6 +1575,8 @@ def _build_active_streams(active_inputs: List[Dict[str, Any]]) -> List[ActiveStr
     for inp in active_inputs:
         skey = inp.get("source_key")
         if skey in ("bluetooth", "linein") and not inp.get("audible", False):
+            continue
+        if skey in ("airplay", "dlna") and inp.get("corked"):
             continue
         if skey in source_labels:
             name = source_labels[skey]
@@ -2402,7 +2436,13 @@ async def get_transport_status(sources: List[AudioSourceInfo]) -> TransportStatu
     bt_info = await _find_bluez_media_player()
     bt_ctrl = bool(bt_info and bt_info.get("controllable"))
     bt_raw_status = (bt_info.get("status") if bt_info else "") or ""
-    if bt_src or (bt_ctrl and bt_raw_status in ("playing", "paused")):
+    # 블루투스 오디오가 실제로 들린 적이 있을 때만 표시 (PC 정지 후 AVRCP 상태 잔존/무음 '재생 중' 표시 방지)
+    global _bt_last_audible_ts
+    now_bt = time.monotonic()
+    if bt_src:
+        _bt_last_audible_ts = now_bt
+    bt_recent = (now_bt - _bt_last_audible_ts) <= BT_TRANSPORT_GRACE_SECONDS
+    if bt_src or (bt_ctrl and bt_raw_status in ("playing", "paused") and bt_recent):
         bt_state = bt_raw_status if bt_ctrl else "playing"
         if bt_state not in ("playing", "paused", "stopped"):
             bt_state = "playing" if bt_src else "stopped"

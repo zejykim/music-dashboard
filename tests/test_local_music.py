@@ -36,8 +36,8 @@ def isolated_local_state(tmp_path, monkeypatch):
     radio._loading_channel_name = ""
 
 
-def test_app_version_is_1_4_0():
-    assert APP_VERSION == "1.4.0"
+def test_app_version_is_1_4_1():
+    assert APP_VERSION == "1.4.1"
 
 
 def test_local_path_traversal_blocked(tmp_path):
@@ -178,3 +178,10 @@ def test_local_queue_pruned_when_usb_files_disappear(tmp_path):
     assert body_b["is_playing"] is False
     assert body_b["queue"] == []
     assert body_b["current_index"] == -1
+
+
+def test_corked_airplay_stream_hidden_from_active_streams():
+    corked = {"id": 1, "source_key": "airplay", "corked": True}
+    live = {"id": 2, "source_key": "bluetooth", "corked": False, "audible": True}
+    items = audio._build_active_streams([corked, live])
+    assert [i.id for i in items] == [2]
