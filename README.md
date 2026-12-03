@@ -1,8 +1,8 @@
 # 🎵 Music Dashboard
 
-Debian / Ubuntu 기반 **리눅스 오디오 스트리밍 서버(라즈베리 파이 및 일반 Linux PC)** 를 위한 웹 관리 콘솔(Web GUI Dashboard)과 **Streamable HTTP MCP(Model Context Protocol) 서버**입니다.
+Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 콘솔(Web GUI Dashboard)과 **Streamable HTTP MCP(Model Context Protocol) 서버**입니다.
 
-스마트폰·태블릿·PC 브라우저에서 마스터 볼륨과 통합 재생 제어, 모노/스테레오 출력 전환, 유튜브 음악, 한국 인터넷 라디오, 블루투스, 백엔드 서비스, APT 패키지 업데이트, 시스템/SSH/MCP 접속 상태를 원클릭으로 관리할 수 있으며, AI 에이전트를 통한 원격 제어도 지원합니다.
+외부 런타임(`.venv`, Python 의존성) 없이 단일 정적 Go 바이너리(`linux/amd64`, `linux/arm64`)로 동작하며, 스마트폰·태블릿·PC 브라우저에서 마스터 볼륨과 통합 재생 제어, 모노/스테레오 출력 전환, 유튜브 음악, 한국 인터넷 라디오, 블루투스, 백엔드 서비스, APT 패키지 업데이트, 시스템/SSH/MCP 접속 상태를 원클릭으로 관리할 수 있고 AI 에이전트를 통한 원격 제어도 지원합니다.
 
 ---
 
@@ -18,7 +18,7 @@ Debian / Ubuntu 기반 **리눅스 오디오 스트리밍 서버(라즈베리 �
     * **AirPlay 2 / DLNA / Line-In**: 활성 스트리밍 감지 및 `중지` 버튼 지원 (`Line-In` 중지 시 음소거)
   * **2초 크로스페이드 자동 전환 (`시스템 정보` 탭에서 ON/OFF, 기본값 `ON`)**: 재생 중인 소스가 있을 때 새 입력이 들어오면 2초간 페이드아웃하며 자동 전환하고, 2초 이내 새 입력이 끊기거나 짧은 알림음인 경우 기존 출력을 자동 복구 (OFF 시 PipeWire 기본 동시 믹싱)
 * **입력 소스 볼륨 제어**:
-  * `AirPlay 2 (Shairport-Sync)`, `DLNA / UPnP (GMediaRender)`, `블루투스 오디오 (A2DP)`(BlueALSA 및 PipeWire 네이티브 자동 지원), `내장 미디어 (유튜브 / 라디오 / 로컬)` 및 `외부 입력 (Line-In)`(`pipewire_patchbay.service` 설치 시 자동 표시)의 개별 음량·음소거를 조절하고 WirePlumber 설정과 동기화
+  * `AirPlay 2`, `DLNA / UPnP`, `블루투스 오디오`, `내장 미디어` 및 `외부 입력`(`pipewire_patchbay.service` 설치 시 자동 표시)의 개별 음량·음소거를 조절하고 WirePlumber 설정과 동기화
   * `Line-In`이 구성된 환경에서는 디지털 음원 재생 시작 시 Bitperfect 클럭 전환을 위해 자동으로 일시중지하고, 디지털 재생 종료 후 유휴 5초 뒤에 자동 복구
 * **출력 장치(Sink) & Bitperfect / 스트림 모니터**:
   * 다중 오디오 출력 싱크 실시간 전환 (`Mono`·`노멀라이저` 활성화 시 경유 상태 표시 및 출력 장치 전환 시에도 체인 유지)
@@ -29,7 +29,7 @@ Debian / Ubuntu 기반 **리눅스 오디오 스트리밍 서버(라즈베리 �
 * **`yt-dlp` + `mpv` 오디오 전용 스트리밍**: 영상 디코딩 없이 최고 음질 오디오 스트림(`-f bestaudio/ba`)만 서버 스피커로 재생
 * **스마트 검색 & 직접 재생**: 키워드 검색 또는 YouTube URL/영상 ID 입력으로 즉시 재생
 * **재생 제어 및 보관함**: 타임바 탐색(Seek), 일시정지/중지, 플레이어 볼륨 조절, 최근 재생 기록(최대 30곡) 및 즐겨찾기 관리
-* **엔진 업데이트**: 가상환경 내 `yt-dlp` 버전 조회 및 원클릭 최신 버전 업그레이드
+* **엔진 업데이트**: 독립 `yt-dlp` 바이너리(`~/.local/bin/yt-dlp`) 버전 조회 및 원클릭 최신 버전 업그레이드 (`yt-dlp -U`)
 
 ### 3. 📻 라디오 (`radio`)
 * **국내 주요 16개 인터넷 라디오 채널 지원**:
@@ -61,10 +61,13 @@ Debian / Ubuntu 기반 **리눅스 오디오 스트리밍 서버(라즈베리 �
 * CPU 사용률, CPU 온도, RAM·디스크 사용량, 가동 시간(Uptime), 운영체제, 네트워크 IP 주소, 프로그램 버전 실시간 표시
 * **호스트 이름 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 호스트 이름 옆 연필 아이콘으로 호스트 이름을 변경할 수 있으며, AirPlay 2·DLNA·mDNS·블루투스 기기 이름에도 함께 반영
 * **오디오 출력 및 전환 설정 (1줄 3열)**: `Mono` 다운믹스, 실시간 볼륨 `노멀라이저`(`swh-plugins`), 새 입력 `자동 전환`(2초 크로스페이드, 기본값 `ON`)을 한 줄에서 ON/OFF 제어
-* **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 비대화형 일괄 업그레이드(`dist-upgrade`), 불필요한 패키지 정리(`autoremove`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
+* **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 안전한 **일반 업그레이드 (`apt-get upgrade`, 개수 표시)** 와 커널·의존성 변경으로 보류된 패키지를 포함하는 **전체 업그레이드 (`apt-get dist-upgrade`, 보류 개수 `+K` 및 패키지 배지 표시)** 를 구분 실행하며, 완료 시 안전한 패키지 캐시 정리(`apt-get clean`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
 * **테마 전환 & 헤더 바로가기**: 상단 좌측 음표 아이콘 클릭 시 `오디오 제어` 첫 화면으로 이동하며, 상단 우측 전원 버튼 왼쪽 아이콘으로 `시스템 설정`(기본) → `라이트` → `다크` 테마를 원클릭 전환 가능
 * **Developer & 오픈소스 라이선스 고지**: 개발자 정보와 사용된 외부 라이브러리 및 시스템 도구의 라이선스 요약·전문 보기(`THIRD_PARTY_LICENSES.md`) 제공
-* **전원 관리**: 상단 전원 버튼으로 관리자 인증 후 시스템 재부팅 및 안전 종료 지원
+* **운영 모드 분리 (`dedicated` / `shared`)**:
+  * **`dedicated` (기본값)**: 전용 오디오 기기용으로 전원·호스트 이름·SSH·APT 업데이트·USB 마운트·시스템 서비스 제어를 모두 제공합니다.
+  * **`shared` (공용 서버 모드)**: 다른 웹서비스와 공존하는 서버용으로 호스트 전역 제어 API(`403`) 및 UI 버튼을 자동 비활성화하고, 상단 `공용 모드` 배지와 잠금 안내를 표시합니다.
+* **전원 관리**: 상단 전원 버튼으로 관리자 인증 후 시스템 재부팅 및 안전 종료 지원 (`dedicated` 모드)
 
 ---
 
@@ -108,16 +111,19 @@ Debian / Ubuntu 기반 **리눅스 오디오 스트리밍 서버(라즈베리 �
 git clone https://github.com/zejykim/music-dashboard.git ~/music-dashboard
 cd ~/music-dashboard
 chmod +x install.sh
-./install.sh
+./install.sh                  # 전용 기기(dedicated) 또는 대화형 모드 선택
+# 또는 공용 서버 모드 비대화형 설치:
+./install.sh --mode shared
 ```
 
 `install.sh`는 다음을 순서대로 구성합니다:
-1. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
-2. 시스템 패키지 설치 (`python3-pip`, `python3-venv`, `mpv`, `swh-plugins`)
-3. `.venv` 가상환경 생성 및 Python 의존성 설치 (`requirements.txt`)
-4. `/etc/sudoers.d/010_music_server_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount` 및 USB 자동 마운트 `udev` 규칙 등록 (패키지 업데이트·전원·서비스·블루투스·호스트 이름 변경·USB 마운트 제어용)
-5. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), 헤드리스 PipeWire 블루투스 수신 설정(`51-bluez-receiver.conf`, BlueALSA 미설치 환경) 등록 및 `loginctl enable-linger` 활성화
-6. 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`)
+1. 서버 운영 모드 선택(`dedicated` / `shared`) 및 `~/.config/music-dashboard/server_mode.json`(`0600`) 저장
+2. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
+3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
+4. 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 배치(또는 소스 빌드) 및 `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 방지를 위해 시스템 `python3` 기반 공식 zipapp 우선, 미설치 시 standalone 바이너리 폴백)
+5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount` 및 USB 자동 마운트 `udev` 규칙 등록 (구 `010_music_server_dashboard` 자동 정리)
+6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 등록 및 `loginctl enable-linger` 활성화
+7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 
 ### 2. Nginx 설정만 단독 재실행하기
 
@@ -128,25 +134,44 @@ chmod +x setup-nginx.sh
 APP_PORT=8000 NGINX_SERVER_NAME=musicbox.local ./setup-nginx.sh
 ```
 
-### 3. 수동 실행 (개발 및 테스트용)
+공용 서버(`shared` 모드)에서는 기존 Nginx 설정에 아래 스니펫을 참고해 연결할 수 있습니다:
+* 전용 서브도메인 방식: [nginx/music-dashboard-shared-subdomain.conf](nginx/music-dashboard-shared-subdomain.conf)
+* 기존 `server` 블록 `include` 방식: [nginx/music-dashboard-shared-snippet.conf](nginx/music-dashboard-shared-snippet.conf)
+
+### 3. 소스에서 빌드 및 수동 실행
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Linux 정적 바이너리 빌드 (amd64 / arm64)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o music-dashboard ./cmd/music-dashboard
+
+# 실행 (Windows 또는 개발 검증 시 --mock 추가 가능)
+./music-dashboard --host 0.0.0.0 --port 8000
+```
+
+주요 CLI 플래그: `--host`, `--port`, `--static-dir`, `--config-dir`, `--data-dir`, `--mock`
+
+### 4. 제거 (Uninstall)
+
+설치된 서비스, PipeWire/WirePlumber 설정, `dedicated` 모드 시스템 구성 및 Nginx 사이트 설정을 안전하게 제거하려면 `uninstall.sh`를 실행합니다. (공용 OS 패키지 `mpv`, `swh-plugins`, `curl`, `nginx`는 유지됩니다.)
+
+```bash
+chmod +x uninstall.sh
+./uninstall.sh                                     # 대화형 제거 (설정·yt-dlp 보존 여부 확인)
+./uninstall.sh -y --purge-config --remove-ytdlp    # 설정·데이터·yt-dlp까지 일괄 제거
 ```
 
 ---
 
-## ⚙️ 설치 스크립트 환경변수 옵션
+## ⚙️ 설치 및 실행 환경변수 옵션
 
 비대화형 실행이나 기본값 오버라이드가 필요할 때 다음 환경변수를 사용할 수 있습니다.
 
-| 변수명 | 기본값 | 적용 스크립트 | 설명 |
+| 변수명 | 기본값 | 적용 대상 | 설명 |
 | :--- | :--- | :--- | :--- |
-| `APP_PORT` | `8000` | `install.sh`, `setup-nginx.sh` | FastAPI 백엔드 리슨 포트 |
-| `SETUP_NGINX` | `yes` | `install.sh` | 설치 중 `setup-nginx.sh` 연동 여부 (`yes` / `no`) |
+| `SERVER_MODE` | `dedicated` | `install.sh` | 설치 시 서버 운영 모드 (`dedicated` / `shared`) |
+| `MUSIC_DASHBOARD_MODE` | `dedicated` | `music-dashboard` | 런타임 서버 모드 오버라이드 (`env > server_mode.json > dedicated`) |
+| `APP_PORT` | `8000` | `install.sh`, `setup-nginx.sh` | 백엔드 리슨 포트 |
+| `SETUP_NGINX` | `yes` | `install.sh` | `dedicated` 모드 설치 중 `setup-nginx.sh` 연동 여부 (`yes` / `no`) |
 | `NGINX_COEXIST_MODE` | `1` | `setup-nginx.sh` | 다중 사이트 공존 시 분기 방식 (`1`: 호스트명, `2`: 별도 포트) |
 | `NGINX_SERVER_NAME` | `$(hostname).local` | `setup-nginx.sh` | 호스트명 분기 시 사용할 `server_name` |
 | `NGINX_LISTEN_PORT` | `8081` | `setup-nginx.sh` | 별도 포트 분기 시 사용할 Nginx 포트 |
@@ -157,6 +182,6 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 * 변경 이력: [CHANGELOG.md](CHANGELOG.md)
 * 개발자·유지보수 컨텍스트: [AGENTS.md](AGENTS.md)
+* 프로젝트 라이선스: [GNU AGPL-3.0](LICENSE)
 * 외부 오픈소스 라이선스 고지: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
-* 본 프로젝트 자체 코드에는 별도 라이선스를 적용하지 않았으며, 사용된 외부 라이브러리 및 시스템 도구의 라이선스는 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)에서 확인할 수 있습니다.
 * 유튜브 및 인터넷 라디오 스트림 재생 기능은 개인·비상업적 용도를 전제로 하며, 각 플랫폼 및 방송사의 이용약관을 준수해야 합니다.

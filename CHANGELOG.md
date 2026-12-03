@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-03
+
+### Added
+- **공용 서버 모드 (`shared`) 지원**: 다른 웹서비스와 공존하는 서버에서 호스트 전역 제어(전원, 호스트 이름, SSH, APT 패키지 업데이트, USB 마운트, 시스템 스코프 서비스)를 차단(`403` / MCP `feature_disabled`)하고 웹 UI에 `공용 모드` 배지 및 잠금 표시를 제공합니다 (`--mode shared`, `SERVER_MODE`, `MUSIC_DASHBOARD_MODE`, `~/.config/music-dashboard/server_mode.json`).
+- **시스템 정보 API 기능 가용성 메타데이터**: `GET /api/system/info` 응답에 `server_mode`와 `capabilities` 필드를 추가했습니다.
+- **공용 서버용 Nginx 리버스 프록시 스니펫**: 서브도메인 방식(`nginx/music-dashboard-shared-subdomain.conf`)과 기존 `server` 블록 포함 방식(`nginx/music-dashboard-shared-snippet.conf`) 스니펫을 추가했습니다.
+- **바이너리 실행 CLI 옵션 추가**: `--config-dir`, `--data-dir`, `--static-dir`, `--mock` 옵션을 추가했습니다.
+- **안전 업그레이드 / 전체 업그레이드 분리 및 보류 패키지 표시**: `일반 업그레이드 (N)`(`apt-get upgrade`)와 커널·의존성 변경이 필요한 보류분 포함 `전체 업그레이드 (+K)`(`apt-get dist-upgrade`)를 분리하고 보류 패키지에 배지를 표시합니다(`GET /api/updates/status`에 `safe_upgrade_count`, `dist_upgrade_count`, `packages[].kept_back` 필드 추가).
+- **제거 스크립트 (`uninstall.sh`) 추가**: 사용자 서비스, PipeWire/WirePlumber 설정, `dedicated` 모드 시스템 구성 및 Nginx 사이트 설정을 안전하게 제거합니다.
+
+### Changed
+- **단일 정적 바이너리 백엔드 전환**: 백엔드를 Python(FastAPI/Uvicorn)에서 정적 Go 바이너리(`linux/amd64`, `linux/arm64`)로 전환하여 Python 가상환경(`.venv`, `pip`) 의존성을 제거하고 유휴 메모리 사용량을 대폭 절감했습니다(약 56~57MB → 9~12MB).
+- **독립 `yt-dlp` zipapp 우선 설치 및 `/tmp` 고갈 방지**: `install.sh`가 `/tmp` 압축 해제 용량 고갈을 방지하기 위해 시스템 `python3` 기반 공식 zipapp을 `~/.local/bin/yt-dlp`에 우선 설치(미설치 시 standalone 바이너리 폴백)하도록 변경했습니다.
+- **오디오 입력 소스 표시명 간소화**: `입력 소스 볼륨 제어`에서 내부 서비스명 괄호 표기를 제거해 `AirPlay 2`, `DLNA / UPnP`, `블루투스 오디오`, `내장 미디어`, `외부 입력`으로 정리했습니다.
+- **패키지 정리(`autoremove`) 제거 및 캐시 정리 자동화**: 웹 UI의 `autoremove` 버튼을 제거하고 업그레이드 완료 시 안전한 캐시 정리(`apt-get clean`)를 자동 실행합니다.
+- **모드별 권한 분리**: `install.sh`의 `sudoers` 설정을 `/etc/sudoers.d/010_music_dashboard`로 일원화하고 `dedicated` 모드에서만 호스트 전역 제어 권한과 USB 자동 마운트 규칙을 설치하도록 변경했습니다.
+
 ## [1.4.1] - 2026-11-29
 
 ### Fixed
@@ -102,9 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP MCP 서버**: AI 에이전트 연동을 위한 오디오·유튜브·라디오·블루투스·서비스·시스템 원격 제어 및 On/Off 관리
 - **자동 설치 및 Nginx 공존 구성**: systemd user service·lingering·sudoers 자동 설정(`install.sh`) 및 단독/다중 서비스 환경 자동 판별 Nginx 리버스 프록시 설정(`setup-nginx.sh`)
 
+[2.0.0]: https://github.com/zejykim/music-dashboard/compare/v1.4.1...v2.0.0
+[1.4.1]: https://github.com/zejykim/music-dashboard/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/zejykim/music-dashboard/compare/v1.3.1...v1.4.0
-[1.3.1]: https://github.com/zejykim/music-dashboard/compare/v1.3.0...v1.3.1
-[1.3.0]: https://github.com/zejykim/music-dashboard/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/zejykim/music-dashboard/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/zejykim/music-dashboard/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/zejykim/music-dashboard/releases/tag/v1.0.0
+[1.3.1]: https://github.com/zejykim/music-dashboard/releases/tag/v1.3.1

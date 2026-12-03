@@ -120,7 +120,12 @@
           <h1 class="text-xl font-bold tracking-tight text-white truncate">
             {{ system.hostname || 'MusicBox' }}
           </h1>
-          <button type="button" @click="openHostnameModal"
+          <span v-if="isSharedMode"
+            class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0"
+            title="공용 서버 모드: 호스트 전역 제어 기능이 제한됩니다">
+            공용 모드
+          </span>
+          <button v-if="hasCapability('hostname_control')" type="button" @click="openHostnameModal"
             class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-300 hover:bg-slate-800/70 transition shrink-0"
             title="호스트 이름 변경" aria-label="호스트 이름 변경">
             <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
@@ -137,7 +142,7 @@
         </button>
 
         <!-- Power Menu Modal Trigger -->
-        <button @click="openPowerMenu"
+        <button v-if="hasCapability('power_control')" @click="openPowerMenu"
           class="inline-flex items-center justify-center p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-red-400 transition"
           title="전원 관리">
           <i data-lucide="power" class="w-4 h-4"></i>
@@ -1388,11 +1393,11 @@
                 class="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium transition">
                 열기
               </button>
-              <button v-else type="button" @click="mountUsbDevice(dev.dev)"
+              <button v-else-if="hasCapability('usb_mount_control')" type="button" @click="mountUsbDevice(dev.dev)"
                 class="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition">
                 마운트
               </button>
-              <button v-if="dev.mounted && dev.removable" type="button" @click="unmountUsbDevice(dev.dev)"
+              <button v-if="dev.mounted && dev.removable && hasCapability('usb_mount_control')" type="button" @click="unmountUsbDevice(dev.dev)"
                 class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 border border-slate-700 text-slate-300 hover:text-red-300 text-xs font-medium transition">
                 안전 제거
               </button>
@@ -1537,7 +1542,7 @@
           </div>
 
           <!-- Toggle Switch -->
-          <button type="button" role="switch" :aria-checked="system.ssh_active"
+          <button v-if="hasCapability('ssh_control')" type="button" role="switch" :aria-checked="system.ssh_active"
             @click="openSshModal(!system.ssh_active)" :disabled="sshLoading"
             :title="system.ssh_active ? 'SSH 원격 접속 끄기' : 'SSH 원격 접속 켜기'"
             :class="[
@@ -1551,6 +1556,11 @@
               system.ssh_active ? 'translate-x-6' : 'translate-x-1'
             ]"></span>
           </button>
+          <span v-else
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/30 shrink-0">
+            <i data-lucide="lock" class="w-3 h-3"></i>
+            <span>공용 모드 제한</span>
+          </span>
         </div>
 
         <div
@@ -1720,7 +1730,8 @@
               <p class="text-[11px] font-mono text-slate-500 mt-2">Unit: {{ svc.id }} ({{ svc.scope }})</p>
             </div>
 
-            <div class="flex items-center space-x-2 mt-4 pt-3 border-t border-slate-800/80">
+            <div v-if="svc.scope !== 'system' || hasCapability('system_services_control')"
+              class="flex items-center space-x-2 mt-4 pt-3 border-t border-slate-800/80">
               <button @click="controlService(svc.id, 'restart')"
                 class="flex-1 py-1.5 px-3 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/30 rounded-lg text-xs font-medium transition flex items-center justify-center space-x-1">
                 <i data-lucide="rotate-cw" class="w-3 h-3"></i>
@@ -1734,6 +1745,11 @@
                 class="py-1.5 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-medium transition">
                 시작
               </button>
+            </div>
+            <div v-else
+              class="flex items-center justify-center gap-1.5 mt-4 pt-3 border-t border-slate-800/80 text-[11px] text-amber-300/90">
+              <i data-lucide="lock" class="w-3 h-3 shrink-0"></i>
+              <span>공용 서버 모드 — 시스템 서비스 제어 비활성</span>
             </div>
           </div>
         </div>
@@ -1813,7 +1829,7 @@
             <span class="text-slate-500 block mb-1">프로그램 버전</span>
             <div class="flex items-center space-x-2 mt-1">
               <span class="px-2.5 py-1 rounded bg-purple-500/10 border border-purple-500/30 font-mono font-semibold text-purple-300">
-                {{ system.app_version || '1.4.1' }}
+                {{ system.app_version || '2.0.0' }}
               </span>
             </div>
           </div>
@@ -1964,40 +1980,52 @@
             <p class="text-xs text-slate-400 mt-1">시스템 Debian 패키지 및 보안 업데이트를 최신 상태로 유지합니다.</p>
           </div>
 
-          <div class="flex items-center space-x-2">
+          <div v-if="hasCapability('apt_updates')" class="flex flex-wrap items-center gap-2">
             <button @click="runTerminalTask('apt_update')" :disabled="taskRunning"
+              title="apt update 실행"
               class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 disabled:opacity-50">
               <i data-lucide="search" class="w-3.5 h-3.5"></i>
-              <span>업데이트 확인 (apt update)</span>
+              <span>업데이트 확인</span>
             </button>
-            <button @click="runTerminalTask('apt_upgrade')" :disabled="taskRunning"
-              class="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-amber-500/20 flex items-center space-x-1.5 disabled:opacity-50">
+            <button @click="runTerminalTask('apt_upgrade')" :disabled="taskRunning || updates.safe_upgrade_count === 0"
+              title="의존성 변경 없이 안전하게 업그레이드 후 캐시 정리 (apt-get upgrade)"
+              :class="[
+                'px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center space-x-1.5 disabled:opacity-50',
+                updates.safe_upgrade_count > 0
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20'
+                  : 'bg-slate-800 border border-slate-700 text-slate-400'
+              ]">
               <i data-lucide="arrow-up-circle" class="w-4 h-4"></i>
-              <span>전체 업그레이드 실행</span>
+              <span>일반 업그레이드 ({{ updates.safe_upgrade_count }})</span>
+            </button>
+            <button @click="runTerminalTask('apt_dist_upgrade')" :disabled="taskRunning || updates.dist_upgrade_count === 0"
+              :title="'보류 ' + updates.dist_upgrade_count + '개 포함 전체 업그레이드 후 캐시 정리 (apt-get dist-upgrade)'"
+              :class="[
+                'px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center space-x-1.5 disabled:opacity-50',
+                updates.dist_upgrade_count > 0
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-lg shadow-amber-500/20'
+                  : 'bg-slate-800 border border-slate-700 text-slate-400'
+              ]">
+              <i data-lucide="layers" class="w-4 h-4"></i>
+              <span>전체 업그레이드 (+{{ updates.dist_upgrade_count }})</span>
             </button>
           </div>
+          <span v-else
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-medium text-amber-300 shrink-0">
+            <i data-lucide="lock" class="w-3.5 h-3.5"></i>
+            <span>공용 서버 모드에서 업데이트 실행 제한</span>
+          </span>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
-          <button @click="runTerminalTask('apt_autoremove')" :disabled="taskRunning"
-            class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 hover:border-slate-700 text-left transition flex items-center space-x-3 disabled:opacity-50">
-            <div class="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center">
-              <i data-lucide="trash" class="w-4 h-4"></i>
-            </div>
-            <div>
-              <p class="text-xs font-medium text-slate-200">패키지 정리 (autoremove)</p>
-              <p class="text-[10px] text-slate-500">불필요한 캐시 및 패키지 삭제</p>
-            </div>
-          </button>
-
+        <div class="mt-4">
           <button @click="fetchUpdateStatus"
-            class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 hover:border-slate-700 text-left transition flex items-center space-x-3">
-            <div class="w-8 h-8 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center">
+            class="w-full p-3 rounded-xl bg-slate-900/60 border border-slate-800 hover:border-slate-700 text-left transition flex items-center space-x-3">
+            <div class="w-8 h-8 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center shrink-0">
               <i data-lucide="list" class="w-4 h-4"></i>
             </div>
             <div>
               <p class="text-xs font-medium text-slate-200">업그레이드 목록 새로고침</p>
-              <p class="text-[10px] text-slate-500">현재 {{ updates.upgradable_count }}개 패키지 가능</p>
+              <p class="text-[10px] text-slate-500">총 {{ updates.upgradable_count }}개 가능 · 일반 {{ updates.safe_upgrade_count }} / 보류 +{{ updates.dist_upgrade_count }}</p>
             </div>
           </button>
         </div>
@@ -2014,7 +2042,7 @@
               </p>
             </div>
           </div>
-          <button @click="triggerSystemAction('reboot')"
+          <button v-if="hasCapability('power_control')" @click="triggerSystemAction('reboot')"
             class="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shrink-0 flex items-center justify-center space-x-1.5">
             <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
             <span>지금 재부팅</span>
@@ -2026,9 +2054,16 @@
             updates.upgradable_count }})</h3>
           <div class="max-h-48 overflow-y-auto space-y-1.5 terminal-scroll pr-1">
             <div v-for="pkg in updates.packages" :key="pkg.name"
-              class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between text-xs">
-              <span class="font-mono font-medium text-slate-200">{{ pkg.name }}</span>
-              <div class="flex items-center space-x-2 font-mono text-[11px]">
+              class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-mono font-medium text-slate-200 truncate">{{ pkg.name }}</span>
+                <span v-if="pkg.kept_back"
+                  title="커널 또는 의존성 변경이 필요해 일반 업그레이드에서 보류됨"
+                  class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                  보류 · 전체 필요
+                </span>
+              </div>
+              <div class="flex items-center space-x-2 font-mono text-[11px] shrink-0">
                 <span class="text-slate-500">{{ pkg.current_version }}</span>
                 <i data-lucide="arrow-right" class="w-3 h-3 text-amber-400"></i>
                 <span class="text-emerald-400 font-bold">{{ pkg.candidate_version }}</span>
@@ -2311,7 +2346,7 @@
   </div>
 
   <!-- App Script -->
-  <script src="/static/js/app.js?v=20261128_10"></script>
+  <script src="/static/js/app.js?v=20261203_02"></script>
 </body>
 
 </html>

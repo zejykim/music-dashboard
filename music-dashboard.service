@@ -1,18 +1,14 @@
 [Unit]
-Description=Raspberry Pi Music Server Web Management Dashboard
+Description=Music Server Web Management Dashboard
 After=network.target pipewire.service sound.target
 Wants=network.target
 
 [Service]
 Type=simple
-User=%I
-WorkingDirectory=%h/music-server-dashboard
-ExecStart=%h/music-server-dashboard/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+WorkingDirectory=%h/music-dashboard
+ExecStart=%h/music-dashboard/music-dashboard --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=5
-Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=default.target
-
-

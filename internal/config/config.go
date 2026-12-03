@@ -1,0 +1,312 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// AppVersion is the single source of truth for internal application versioning (without leading "v").
+const AppVersion = "2.0.0"
+
+// ServerMode defines whether the host allows appliance-wide controls or runs in multi-service shared mode.
+type ServerMode string
+
+const (
+	ModeDedicated ServerMode = "dedicated"
+	ModeShared    ServerMode = "shared"
+)
+
+// CapabilityKey identifies host-level capabilities guarded in shared server mode.
+type CapabilityKey string
+
+const (
+	CapPowerControl          CapabilityKey = "power_control"
+	CapHostnameControl       CapabilityKey = "hostname_control"
+	CapSSHControl            CapabilityKey = "ssh_control"
+	CapAPTUpdates            CapabilityKey = "apt_updates"
+	CapUSBMountControl       CapabilityKey = "usb_mount_control"
+	CapSystemServicesControl CapabilityKey = "system_services_control"
+)
+
+// Capabilities describes which host-level operations are enabled under the active server mode.
+type Capabilities struct {
+	PowerControl          bool `json:"power_control"`
+	HostnameControl       bool `json:"hostname_control"`
+	SSHControl            bool `json:"ssh_control"`
+	APTUpdates            bool `json:"apt_updates"`
+	USBMountControl       bool `json:"usb_mount_control"`
+	SystemServicesControl bool `json:"system_services_control"`
+}
+
+// DefaultCapabilities returns the default capability set for the given server mode.
+func DefaultCapabilities(mode ServerMode) Capabilities {
+	if mode == ModeShared {
+		return Capabilities{}
+	}
+	return Capabilities{
+		PowerControl:          true,
+		HostnameControl:       true,
+		SSHControl:            true,
+		APTUpdates:            true,
+		USBMountControl:       true,
+		SystemServicesControl: true,
+	}
+}
+
+// Allowed reports whether the specified capability key is enabled.
+func (c Capabilities) Allowed(key CapabilityKey) bool {
+	switch key {
+	case CapPowerControl:
+		return c.PowerControl
+	case CapHostnameControl:
+		return c.HostnameControl
+	case CapSSHControl:
+		return c.SSHControl
+	case CapAPTUpdates:
+		return c.APTUpdates
+	case CapUSBMountControl:
+		return c.USBMountControl
+	case CapSystemServicesControl:
+		return c.SystemServicesControl
+	default:
+		return false
+	}
+}
+
+// Config holds runtime configuration for the music-dashboard server.
+type Config struct {
+	Host         string
+	Port         int
+	BaseDir      string
+	ConfigDir    string
+	DataDir      string
+	StaticDir    string
+	ModeFilePath string
+	MockMode     bool
+	Mode         ServerMode
+	Capabilities Capabilities
+	LogLevel     string
+}
+
+// LoadOptions specifies optional overrides when constructing a Config.
+type LoadOptions struct {
+	Host         string
+	Port         int
+	BaseDir      string
+	ConfigDir    string
+	DataDir      string
+	StaticDir    string
+	ModeFilePath string
+	MockFlag     bool
+	Logger       *slog.Logger
+}
+
+type rawCapabilities struct {
+	PowerControl          *bool `json:"power_control"`
+	HostnameControl       *bool `json:"hostname_control"`
+	SSHControl            *bool `json:"ssh_control"`
+	APTUpdates            *bool `json:"apt_updates"`
+	USBMountControl       *bool `json:"usb_mount_control"`
+	SystemServicesControl *bool `json:"system_services_control"`
+}
+
+type rawServerModeFile struct {
+	Mode         string           `json:"mode"`
+	Capabilities *rawCapabilities `json:"capabilities"`
+}
+
+// Load resolves paths, logging level, mock mode, and server mode capabilities.
+// Priority order for server mode and capabilities: environment variables > server_mode.json > dedicated default.
+func Load(opts LoadOptions) Config {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	host := strings.TrimSpace(opts.Host)
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	port := opts.Port
+	if port <= 0 {
+		port = 8000
+	}
+
+	baseDir := strings.TrimSpace(opts.BaseDir)
+	if baseDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			baseDir = wd
+		} else {
+			baseDir = "."
+		}
+	}
+
+	configDir := strings.TrimSpace(opts.ConfigDir)
+	if configDir == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			configDir = filepath.Join(home, ".config", "music-dashboard")
+		} else {
+			configDir = filepath.Join(baseDir, ".config", "music-dashboard")
+		}
+	}
+
+	dataDir := strings.TrimSpace(opts.DataDir)
+	if dataDir == "" {
+		dataDir = filepath.Join(baseDir, "data")
+	}
+
+	staticDir := strings.TrimSpace(opts.StaticDir)
+	if staticDir == "" {
+		staticDir = filepath.Join(baseDir, "static")
+	}
+
+	modeFilePath := strings.TrimSpace(opts.ModeFilePath)
+	if modeFilePath == "" {
+		modeFilePath = filepath.Join(configDir, "server_mode.json")
+	}
+
+	logLevel := strings.ToUpper(strings.TrimSpace(os.Getenv("MUSIC_DASHBOARD_LOG_LEVEL")))
+	if logLevel == "" {
+		logLevel = "INFO"
+	}
+
+	mockMode := runtime.GOOS == "windows" || opts.MockFlag
+	if !mockMode {
+		if envMock, ok := parseBoolEnv("MUSIC_DASHBOARD_MOCK"); ok {
+			mockMode = envMock
+		}
+	}
+
+	mode := ModeDedicated
+	caps := DefaultCapabilities(mode)
+
+	if data, err := os.ReadFile(modeFilePath); err == nil {
+		var raw rawServerModeFile
+		if uErr := json.Unmarshal(data, &raw); uErr != nil {
+			logger.Warn("failed to parse server_mode.json, using dedicated defaults", "path", modeFilePath, "error", uErr)
+		} else {
+			if raw.Mode != "" {
+				parsedMode, valid := parseServerMode(raw.Mode)
+				if valid {
+					mode = parsedMode
+					caps = DefaultCapabilities(mode)
+				} else {
+					logger.Warn("unknown mode in server_mode.json, using dedicated defaults", "mode", raw.Mode)
+				}
+			}
+			if raw.Capabilities != nil {
+				applyRawCapabilities(&caps, raw.Capabilities)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		logger.Warn("failed to read server_mode.json, using dedicated defaults", "path", modeFilePath, "error", err)
+	}
+
+	if envModeRaw := strings.TrimSpace(os.Getenv("MUSIC_DASHBOARD_MODE")); envModeRaw != "" {
+		if envMode, valid := parseServerMode(envModeRaw); valid {
+			mode = envMode
+			caps = DefaultCapabilities(mode)
+		} else {
+			logger.Warn("invalid MUSIC_DASHBOARD_MODE, ignoring", "value", envModeRaw)
+		}
+	}
+
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_POWER", &caps.PowerControl)
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_HOSTNAME", &caps.HostnameControl)
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_SSH", &caps.SSHControl)
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_APT_UPDATES", &caps.APTUpdates)
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_USB_MOUNT", &caps.USBMountControl)
+	applyEnvCapability("MUSIC_DASHBOARD_ALLOW_SYSTEM_SERVICES", &caps.SystemServicesControl)
+
+	return Config{
+		Host:         host,
+		Port:         port,
+		BaseDir:      baseDir,
+		ConfigDir:    configDir,
+		DataDir:      dataDir,
+		StaticDir:    staticDir,
+		ModeFilePath: modeFilePath,
+		MockMode:     mockMode,
+		Mode:         mode,
+		Capabilities: caps,
+		LogLevel:     logLevel,
+	}
+}
+
+// SetupLogger creates a structured slog.Logger writing to stderr (or out when provided).
+func SetupLogger(levelStr string, out ...io.Writer) *slog.Logger {
+	w := io.Writer(os.Stderr)
+	if len(out) > 0 && out[0] != nil {
+		w = out[0]
+	}
+	lvl := slog.LevelInfo
+	switch strings.ToUpper(strings.TrimSpace(levelStr)) {
+	case "DEBUG":
+		lvl = slog.LevelDebug
+	case "WARN", "WARNING":
+		lvl = slog.LevelWarn
+	case "ERROR":
+		lvl = slog.LevelError
+	}
+	handler := slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})
+	return slog.New(handler)
+}
+
+func parseServerMode(raw string) (ServerMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ModeDedicated):
+		return ModeDedicated, true
+	case string(ModeShared):
+		return ModeShared, true
+	default:
+		return ModeDedicated, false
+	}
+}
+
+func applyRawCapabilities(dst *Capabilities, raw *rawCapabilities) {
+	if raw.PowerControl != nil {
+		dst.PowerControl = *raw.PowerControl
+	}
+	if raw.HostnameControl != nil {
+		dst.HostnameControl = *raw.HostnameControl
+	}
+	if raw.SSHControl != nil {
+		dst.SSHControl = *raw.SSHControl
+	}
+	if raw.APTUpdates != nil {
+		dst.APTUpdates = *raw.APTUpdates
+	}
+	if raw.USBMountControl != nil {
+		dst.USBMountControl = *raw.USBMountControl
+	}
+	if raw.SystemServicesControl != nil {
+		dst.SystemServicesControl = *raw.SystemServicesControl
+	}
+}
+
+func applyEnvCapability(envKey string, target *bool) {
+	if v, ok := parseBoolEnv(envKey); ok {
+		*target = v
+	}
+}
+
+func parseBoolEnv(key string) (bool, bool) {
+	raw, exists := os.LookupEnv(key)
+	if !exists {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
+}

@@ -9,3 +9,6 @@ venv/
 data/
 scratch_test.html
 .DS_Store
+/dist/
+/music-dashboard
+/music-dashboard.exe

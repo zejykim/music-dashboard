@@ -1,15 +1,64 @@
 #!/bin/bash
 # ==============================================================================
-# Music Server Web GUI Dashboard Auto Installer
-# (라즈베리 파이 및 Debian/Ubuntu Linux PC 공용)
+# Music Server Web GUI Dashboard Auto Installer (Go Static Binary Edition)
+# (라즈베리 파이 arm64 및 Debian/Ubuntu Linux amd64 공용)
 # ==============================================================================
 
 set -e
-export PATH="$PATH:/usr/sbin:/sbin"
+export PATH="$HOME/.local/bin:$PATH:/usr/sbin:/sbin"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURRENT_USER="$(whoami)"
+SERVER_MODE="${SERVER_MODE:-}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --mode)
+            if [ -z "${2:-}" ]; then
+                echo "❌ --mode 옵션에는 dedicated 또는 shared 값이 필요합니다." >&2
+                exit 1
+            fi
+            SERVER_MODE="$2"
+            shift 2
+            ;;
+        --mode=*)
+            SERVER_MODE="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            cat <<'USAGE'
+사용법: ./install.sh [--mode dedicated|shared]
+
+옵션:
+  --mode dedicated   전용 오디오 기기 모드 (기본값: 전원/호스트명/SSH/APT/USB 마운트/시스템 서비스/Nginx 80포트 포함)
+  --mode shared      공용 서버 모드 (유저 공간 서비스/오디오·미디어 제어만 허용, 호스트 전역 제어 및 포트80 변경 안 함)
+USAGE
+            exit 0
+            ;;
+        *)
+            echo "❌ 알 수 없는 옵션: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ -z "$SERVER_MODE" ] && [ -t 0 ]; then
+    echo "🖥️  서버 운영 모드를 선택하세요:"
+    echo "   1) dedicated — 전용 오디오 기기 모드 (전원/호스트명/SSH/업데이트/USB 마운트/Nginx 포함) [기본값]"
+    echo "   2) shared    — 공용 서버 모드 (다른 웹서비스와 공존, 호스트 전역 제어 비활성화)"
+    read -rp "   선택 [1/2, 기본값: 1]: " INPUT_MODE
+    case "${INPUT_MODE:-1}" in
+        2|shared) SERVER_MODE="shared" ;;
+        *) SERVER_MODE="dedicated" ;;
+    esac
+fi
+SERVER_MODE="${SERVER_MODE:-dedicated}"
+
+if [ "$SERVER_MODE" != "dedicated" ] && [ "$SERVER_MODE" != "shared" ]; then
+    echo "❌ 지원하지 않는 SERVER_MODE 값입니다: $SERVER_MODE (dedicated 또는 shared만 가능)" >&2
+    exit 1
+fi
 
 if [ -z "$APP_PORT" ] && [ -t 0 ]; then
     read -rp "🔌 대시보드 백엔드 포트를 입력하세요 [기본값: 8000]: " INPUT_PORT
@@ -19,7 +68,7 @@ APP_PORT="${APP_PORT:-8000}"
 
 if command -v ss >/dev/null 2>&1; then
     while true; do
-        PORT_CONFLICT="$(sudo ss -tlnp 2>/dev/null | grep -E ":${APP_PORT}\b" | grep -v "uvicorn" || true)"
+        PORT_CONFLICT="$(sudo ss -tlnp 2>/dev/null | grep -E ":${APP_PORT}\b" | grep -vE "music-dashboard|uvicorn" || true)"
         if [ -z "$PORT_CONFLICT" ]; then
             break
         fi
@@ -36,52 +85,152 @@ if command -v ss >/dev/null 2>&1; then
     done
 fi
 
-echo "🎵 [1/6] 필요한 패키지 설치 확인 중 (python3-pip, python3-venv, mpv, swh-plugins)..."
-sudo apt-get update -y
-sudo apt-get install -y python3-pip python3-venv mpv swh-plugins
-
-echo "📦 [2/6] 파이썬 가상환경(.venv) 생성 및 라이브러리 설치 중..."
-cd "$SCRIPT_DIR"
-if [ ! -d ".venv" ]; then
-    python3 -m venv .venv
+echo "🎵 [1/6] 필요한 시스템 패키지 확인 중 (mpv, swh-plugins, curl)..."
+if [ "$SERVER_MODE" = "dedicated" ]; then
+    sudo apt-get update -y
+    sudo apt-get install -y mpv swh-plugins curl
+else
+    MISSING_PKGS=""
+    command -v mpv >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS mpv"
+    command -v curl >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS curl"
+    if ! dpkg -s swh-plugins >/dev/null 2>&1; then
+        MISSING_PKGS="$MISSING_PKGS swh-plugins"
+    fi
+    if [ -n "$MISSING_PKGS" ]; then
+        echo "   누락된 패키지 설치 시도:$MISSING_PKGS"
+        sudo apt-get update -y && sudo apt-get install -y $MISSING_PKGS
+    else
+        echo "   mpv, swh-plugins, curl이 이미 설치되어 있습니다."
+    fi
 fi
-./.venv/bin/pip install --upgrade pip
-./.venv/bin/pip install -r requirements.txt
 
-echo "🔑 [3/6] 웹 관리용 Sudoers, 호스트 이름 및 USB 마운트 헬퍼 설정 중..."
-sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-set-hostname" /usr/local/sbin/music-dashboard-set-hostname
-sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-usb-mount" /usr/local/sbin/music-dashboard-usb-mount
+echo "⚙️  [2/6] Go 정적 바이너리 배치 및 yt-dlp 독립 바이너리 설치 중 (모드: ${SERVER_MODE})..."
+ARCH_RAW="$(uname -m)"
+case "$ARCH_RAW" in
+    x86_64|amd64)
+        GO_ARCH="amd64"
+        YTDLP_ASSET="yt-dlp_linux"
+        ;;
+    aarch64|arm64)
+        GO_ARCH="arm64"
+        YTDLP_ASSET="yt-dlp_linux_aarch64"
+        ;;
+    *)
+        echo "❌ 지원하지 않는 아키텍처입니다: $ARCH_RAW (x86_64 또는 aarch64만 지원)" >&2
+        exit 1
+        ;;
+esac
 
-USB_DEFAULT_TMP="$(mktemp /tmp/music_dashboard_usb_default.XXXXXX)"
-printf 'DASHBOARD_USER="%s"\n' "$CURRENT_USER" > "$USB_DEFAULT_TMP"
-sudo install -m 0644 -o root -g root "$USB_DEFAULT_TMP" /etc/default/music-dashboard-usb
-rm -f "$USB_DEFAULT_TMP"
+cd "$SCRIPT_DIR"
+BUNDLED_BIN="$SCRIPT_DIR/dist/music-dashboard-linux-${GO_ARCH}"
+TARGET_BIN="$SCRIPT_DIR/music-dashboard"
+if [ -f "$BUNDLED_BIN" ]; then
+    install -m 0755 "$BUNDLED_BIN" "$TARGET_BIN"
+elif [ -x "$TARGET_BIN" ]; then
+    echo "   기존 실행 파일($TARGET_BIN)을 사용합니다."
+elif command -v go >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/go.mod" ]; then
+    echo "   Go 툴체인으로 정적 바이너리를 빌드합니다 (GOOS=linux GOARCH=${GO_ARCH})..."
+    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" go build -trimpath -ldflags="-s -w" -o "$TARGET_BIN" ./cmd/music-dashboard
+    chmod 0755 "$TARGET_BIN"
+else
+    echo "❌ 실행 가능한 music-dashboard 바이너리를 찾을 수 없습니다." >&2
+    echo "   dist/music-dashboard-linux-${GO_ARCH} 또는 Go 1.24+ 환경이 필요합니다." >&2
+    exit 1
+fi
 
-UDEV_USB_TMP="$(mktemp /tmp/music_dashboard_usb_udev.XXXXXX)"
-cat <<'EOF' > "$UDEV_USB_TMP"
+# 서버 모드 설정 파일 저장 (~/.config/music-dashboard/server_mode.json)
+APP_CONF_DIR="$HOME/.config/music-dashboard"
+mkdir -p "$APP_CONF_DIR"
+MODE_TMP="$(mktemp "${APP_CONF_DIR}/server_mode.json.XXXXXX")"
+printf '{\n  "mode": "%s"\n}\n' "$SERVER_MODE" > "$MODE_TMP"
+chmod 0600 "$MODE_TMP"
+mv "$MODE_TMP" "${APP_CONF_DIR}/server_mode.json"
+
+# yt-dlp 설치: /tmp 용량 소진 방지를 위해 시스템 python3가 있으면 공식 zipapp 우선 설치, 없으면 standalone 바이너리 폴백
+LOCAL_BIN_DIR="$HOME/.local/bin"
+mkdir -p "$LOCAL_BIN_DIR"
+YTDLP_DEST="${LOCAL_BIN_DIR}/yt-dlp"
+YTDLP_INSTALLED=0
+
+if command -v python3 >/dev/null 2>&1; then
+    YTDLP_TMP="$(mktemp "${LOCAL_BIN_DIR}/yt-dlp.XXXXXX")"
+    if curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o "$YTDLP_TMP"; then
+        chmod 0755 "$YTDLP_TMP"
+        if "$YTDLP_TMP" --version >/dev/null 2>&1; then
+            mv "$YTDLP_TMP" "$YTDLP_DEST"
+            YTDLP_INSTALLED=1
+            echo "   yt-dlp 공식 zipapp 설치 완료: $YTDLP_DEST ($($YTDLP_DEST --version))"
+        else
+            echo "⚠️  yt-dlp 공식 zipapp 실행 검증 실패 — standalone 바이너리로 폴백합니다."
+            rm -f "$YTDLP_TMP"
+        fi
+    else
+        echo "⚠️  yt-dlp 공식 zipapp 다운로드 실패 — standalone 바이너리로 폴백을 시도합니다."
+        rm -f "$YTDLP_TMP"
+    fi
+fi
+
+if [ "$YTDLP_INSTALLED" -eq 0 ]; then
+    YTDLP_TMP="$(mktemp "${LOCAL_BIN_DIR}/yt-dlp.XXXXXX")"
+    if curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}" -o "$YTDLP_TMP"; then
+        chmod 0755 "$YTDLP_TMP"
+        if "$YTDLP_TMP" --version >/dev/null 2>&1; then
+            mv "$YTDLP_TMP" "$YTDLP_DEST"
+            YTDLP_INSTALLED=1
+            echo "   yt-dlp standalone 바이너리 설치 완료: $YTDLP_DEST ($($YTDLP_DEST --version))"
+        else
+            rm -f "$YTDLP_TMP"
+        fi
+    else
+        rm -f "$YTDLP_TMP"
+    fi
+fi
+
+if [ "$YTDLP_INSTALLED" -eq 0 ]; then
+    echo "⚠️  yt-dlp 자동 설치에 실패했습니다. YouTube 기능이 필요하면 수동으로 ~/.local/bin/yt-dlp를 배치하세요."
+fi
+
+if [ "$SERVER_MODE" = "dedicated" ]; then
+    echo "🔑 [3/6] 웹 관리용 Sudoers, 호스트 이름 및 USB 마운트 헬퍼 설정 중..."
+    sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-set-hostname" /usr/local/sbin/music-dashboard-set-hostname
+    sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-usb-mount" /usr/local/sbin/music-dashboard-usb-mount
+
+    USB_DEFAULT_TMP="$(mktemp /tmp/music_dashboard_usb_default.XXXXXX)"
+    printf 'DASHBOARD_USER="%s"\n' "$CURRENT_USER" > "$USB_DEFAULT_TMP"
+    sudo install -m 0644 -o root -g root "$USB_DEFAULT_TMP" /etc/default/music-dashboard-usb
+    rm -f "$USB_DEFAULT_TMP"
+
+    UDEV_USB_TMP="$(mktemp /tmp/music_dashboard_usb_udev.XXXXXX)"
+    cat <<'EOF' > "$UDEV_USB_TMP"
 ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/bin/systemd-run --no-block /usr/local/sbin/music-dashboard-usb-mount mount %k"
 ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", RUN+="/usr/bin/systemd-run --no-block /usr/local/sbin/music-dashboard-usb-mount cleanup %k"
 EOF
-sudo install -m 0644 -o root -g root "$UDEV_USB_TMP" /etc/udev/rules.d/99-music-dashboard-usb.rules
-rm -f "$UDEV_USB_TMP"
-sudo udevadm control --reload-rules 2>/dev/null || true
+    sudo install -m 0644 -o root -g root "$UDEV_USB_TMP" /etc/udev/rules.d/99-music-dashboard-usb.rules
+    rm -f "$UDEV_USB_TMP"
+    sudo udevadm control --reload-rules 2>/dev/null || true
 
-SUDOERS_FILE="/etc/sudoers.d/010_music_server_dashboard"
-SUDOERS_TMP="$(mktemp /tmp/music_dashboard_sudoers.XXXXXX)"
-cat <<EOF > "$SUDOERS_TMP"
+    # 구 sudoers 파일 정리 후 010_music_dashboard 단일 적용
+    sudo rm -f /etc/sudoers.d/010_music_server_dashboard
+
+    SUDOERS_FILE="/etc/sudoers.d/010_music_dashboard"
+    SUDOERS_TMP="$(mktemp /tmp/music_dashboard_sudoers.XXXXXX)"
+    cat <<EOF > "$SUDOERS_TMP"
 # Music Server Web Dashboard Sudoers Privileges
 Defaults env_keep += "DEBIAN_FRONTEND"
 Cmnd_Alias MUSIC_SVC  = /bin/systemctl start nqptp.service, /bin/systemctl stop nqptp.service, /bin/systemctl restart nqptp.service, /bin/systemctl enable nqptp.service, /bin/systemctl disable nqptp.service, /bin/systemctl start bluetooth.service, /bin/systemctl stop bluetooth.service, /bin/systemctl restart bluetooth.service, /bin/systemctl enable bluetooth.service, /bin/systemctl disable bluetooth.service, /bin/systemctl start bluealsa.service, /bin/systemctl stop bluealsa.service, /bin/systemctl restart bluealsa.service, /bin/systemctl enable bluealsa.service, /bin/systemctl disable bluealsa.service, /bin/systemctl start bt-agent.service, /bin/systemctl stop bt-agent.service, /bin/systemctl restart bt-agent.service, /bin/systemctl enable bt-agent.service, /bin/systemctl disable bt-agent.service, /usr/bin/systemctl start nqptp.service, /usr/bin/systemctl stop nqptp.service, /usr/bin/systemctl restart nqptp.service, /usr/bin/systemctl enable nqptp.service, /usr/bin/systemctl disable nqptp.service, /usr/bin/systemctl start bluetooth.service, /usr/bin/systemctl stop bluetooth.service, /usr/bin/systemctl restart bluetooth.service, /usr/bin/systemctl enable bluetooth.service, /usr/bin/systemctl disable bluetooth.service, /usr/bin/systemctl start bluealsa.service, /usr/bin/systemctl stop bluealsa.service, /usr/bin/systemctl restart bluealsa.service, /usr/bin/systemctl enable bluealsa.service, /usr/bin/systemctl disable bluealsa.service, /usr/bin/systemctl start bt-agent.service, /usr/bin/systemctl stop bt-agent.service, /usr/bin/systemctl restart bt-agent.service, /usr/bin/systemctl enable bt-agent.service, /usr/bin/systemctl disable bt-agent.service
-Cmnd_Alias MUSIC_APT  = /usr/bin/apt-get update, /usr/bin/apt-get -y -o * dist-upgrade, /usr/bin/apt-get -y autoremove, /usr/bin/apt-get clean
+Cmnd_Alias MUSIC_APT  = /usr/bin/apt-get update, /usr/bin/apt-get -y -o * upgrade, /usr/bin/apt-get -y -o * dist-upgrade, /usr/bin/apt-get clean
 Cmnd_Alias MUSIC_PWR  = /sbin/reboot, /usr/sbin/reboot, /sbin/poweroff, /usr/sbin/poweroff
 Cmnd_Alias MUSIC_BT   = /usr/bin/l2ping -c 1 -t 1 *, /usr/sbin/l2ping -c 1 -t 1 *, /usr/bin/hcitool dc *, /usr/sbin/hcitool dc *
 Cmnd_Alias MUSIC_HOST = /usr/local/sbin/music-dashboard-set-hostname *
 Cmnd_Alias MUSIC_USB  = /usr/local/sbin/music-dashboard-usb-mount *
 $CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_SVC, MUSIC_APT, MUSIC_PWR, MUSIC_BT, MUSIC_HOST, MUSIC_USB
 EOF
-sudo visudo -cf "$SUDOERS_TMP"
-sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"
-rm -f "$SUDOERS_TMP"
+    sudo visudo -cf "$SUDOERS_TMP"
+    sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"
+    rm -f "$SUDOERS_TMP"
+else
+    echo "🔒 [3/6] 공용 서버 모드(shared): 전역 sudoers / udev USB 마운트 / 호스트 헬퍼 설치를 건너뜁니다."
+fi
 
 echo "⚙️  [4/6] Systemd 사용자 서비스(music-dashboard, normalizer-audio) 등록 중..."
 SC4_PLUGIN="$(dpkg -L swh-plugins 2>/dev/null | grep -E '/sc4_1882\.so$' | head -n1 || true)"
@@ -196,16 +345,15 @@ After=network.target pipewire.service sound.target
 [Service]
 Type=simple
 WorkingDirectory=$SCRIPT_DIR
-ExecStart=$SCRIPT_DIR/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port ${APP_PORT}
+ExecStart=$SCRIPT_DIR/music-dashboard --host 0.0.0.0 --port ${APP_PORT}
 Restart=always
 RestartSec=3
-Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=default.target
 EOF
 
-if ! systemctl list-unit-files bluealsa.service 2>/dev/null | grep -q bluealsa.service; then
+if [ "$SERVER_MODE" = "dedicated" ] && ! systemctl list-unit-files bluealsa.service 2>/dev/null | grep -q bluealsa.service; then
     WP_CONF_DIR="$HOME/.config/wireplumber/wireplumber.conf.d"
     mkdir -p "$WP_CONF_DIR"
     if [ -f "$WP_CONF_DIR/51-bluez-receiver.conf" ] && [ ! -f "$WP_CONF_DIR/51-bluez-receiver.conf.bak" ]; then
@@ -233,28 +381,40 @@ if systemctl --user is-active --quiet wireplumber.service 2>/dev/null; then
 fi
 
 # 로그인 없이도 사용자 서비스가 계속 실행되도록 lingering 활성화
-sudo loginctl enable-linger "$CURRENT_USER"
+if [ "$SERVER_MODE" = "dedicated" ]; then
+    sudo loginctl enable-linger "$CURRENT_USER"
+else
+    sudo loginctl enable-linger "$CURRENT_USER" 2>/dev/null || echo "⚠️  enable-linger 건너뜀 (sudo 권한 없음)"
+fi
 
 echo "🌐 [5/6] Nginx 리버스 프록시 설정 확인 중..."
-if [ -z "$SETUP_NGINX" ] && [ -t 0 ]; then
-    read -rp "   Nginx 리버스 프록시(80포트)를 함께 설정하시겠습니까? [Y/n]: " INPUT_NGINX
-    case "$INPUT_NGINX" in
-        [nN]|[nN][oO]) SETUP_NGINX="no" ;;
-        *) SETUP_NGINX="yes" ;;
-    esac
-fi
-SETUP_NGINX="${SETUP_NGINX:-yes}"
+if [ "$SERVER_MODE" = "dedicated" ]; then
+    if [ -z "$SETUP_NGINX" ] && [ -t 0 ]; then
+        read -rp "   Nginx 리버스 프록시(80포트)를 함께 설정하시겠습니까? [Y/n]: " INPUT_NGINX
+        case "$INPUT_NGINX" in
+            [nN]|[nN][oO]) SETUP_NGINX="no" ;;
+            *) SETUP_NGINX="yes" ;;
+        esac
+    fi
+    SETUP_NGINX="${SETUP_NGINX:-yes}"
 
-if [ "$SETUP_NGINX" = "yes" ]; then
-    chmod +x "$SCRIPT_DIR/setup-nginx.sh"
-    APP_PORT="$APP_PORT" "$SCRIPT_DIR/setup-nginx.sh"
+    if [ "$SETUP_NGINX" = "yes" ]; then
+        chmod +x "$SCRIPT_DIR/setup-nginx.sh"
+        APP_PORT="$APP_PORT" "$SCRIPT_DIR/setup-nginx.sh"
+    else
+        echo "   Nginx 설정을 건너뛰었습니다."
+    fi
 else
-    echo "   Nginx 설정을 건너뛰었습니다."
+    echo "   공용 서버 모드(shared)에서는 기존 Nginx 80포트를 자동으로 수정하지 않습니다."
+    echo "   아래 제공 스니펫을 참고해 기존 Nginx 설정에 연결하세요:"
+    echo "   - 서브도메인 방식: $SCRIPT_DIR/nginx/music-dashboard-shared-subdomain.conf"
+    echo "   - include 스니펫 방식: $SCRIPT_DIR/nginx/music-dashboard-shared-snippet.conf"
+    echo "   적용 명령 예시: sudo nginx -t && sudo systemctl reload nginx"
 fi
 
 echo ""
 echo "=============================================================================="
-echo "🎉 [6/6] 설치가 성공적으로 완료되었습니다!"
+echo "🎉 [6/6] 설치가 성공적으로 완료되었습니다! (모드: ${SERVER_MODE})"
 IP_ADDR=$(hostname -I | awk '{print $1}')
 echo "👉 대시보드 직접 접속: http://${IP_ADDR}:${APP_PORT}"
 echo "=============================================================================="

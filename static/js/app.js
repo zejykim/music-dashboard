@@ -178,6 +178,8 @@ createApp({
     // 업데이트 상태
     const updates = ref({
       upgradable_count: 0,
+      safe_upgrade_count: 0,
+      dist_upgrade_count: 0,
       packages: [],
       reboot_required: false,
       reboot_required_pkgs: []
@@ -205,8 +207,24 @@ createApp({
       admin_default_password: true,
       mdns_active: false,
       service_user: '',
-      app_version: ''
+      app_version: '',
+      server_mode: 'dedicated',
+      capabilities: {
+        power_control: true,
+        hostname_control: true,
+        ssh_control: true,
+        apt_updates: true,
+        usb_mount_control: true,
+        system_services_control: true
+      }
     });
+
+    const isSharedMode = computed(() => system.value?.server_mode === 'shared');
+    const hasCapability = (key) => {
+      const caps = system.value?.capabilities;
+      if (!caps || typeof caps[key] !== 'boolean') return true;
+      return caps[key];
+    };
 
     // 관리자 메뉴 잠금/세션 상태 (기본 암호: 0000)
     const ADMIN_TABS = ['services', 'system'];
@@ -1041,6 +1059,12 @@ createApp({
         const res = await fetch('/api/updates/status');
         if (res.ok) {
           const data = await res.json();
+          if (typeof data.safe_upgrade_count !== 'number') {
+            data.safe_upgrade_count = data.upgradable_count || 0;
+          }
+          if (typeof data.dist_upgrade_count !== 'number') {
+            data.dist_upgrade_count = 0;
+          }
           updates.value = data;
           // 탭 뱃지 갱신 (시스템 정보 탭)
           const sysTab = tabs.value.find(t => t.id === 'system');
@@ -1124,6 +1148,7 @@ createApp({
         const res = await fetch('/api/system/info');
         if (res.ok) {
           const prevTempNull = system.value.cpu_temp === null;
+          const prevServerMode = system.value.server_mode;
           const data = await res.json();
           system.value = data;
           if (typeof data.admin_default_password === 'boolean') {
@@ -1135,7 +1160,7 @@ createApp({
           if (activeTab.value === 'services' && adminAuthenticated.value && data.mcp_auth_enabled && !mcpAuthToken.value) {
             fetchMcpToken();
           }
-          if ((data.cpu_temp === null) !== prevTempNull) {
+          if ((data.cpu_temp === null) !== prevTempNull || data.server_mode !== prevServerMode) {
             refreshIcons();
           }
         }
@@ -2464,7 +2489,9 @@ createApp({
       onLocalSeekInput,
       applyLocalSeek,
       onLocalVolumeInput,
-      applyLocalVolume
+      applyLocalVolume,
+      isSharedMode,
+      hasCapability
     };
   }
 }).mount('#app');

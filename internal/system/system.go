@@ -1,0 +1,717 @@
+package system
+
+import (
+	"context"
+	"crypto/subtle"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/host"
+	"github.com/shirou/gopsutil/v4/mem"
+	"github.com/shirou/gopsutil/v4/sensors"
+
+	"music-dashboard/internal/config"
+	"music-dashboard/internal/platform"
+)
+
+const defaultHostnameHelperPath = "/usr/local/sbin/music-dashboard-set-hostname"
+
+// HostnameRegex validates RFC-1123 single-label hostnames (1-63 lowercase alphanumerics and hyphens).
+var HostnameRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// MCPStatusProvider decouples internal/system from internal/mcp to prevent import cycles.
+type MCPStatusProvider interface {
+	IsEnabled() bool
+	Port() int
+	IsAuthEnabled() bool
+}
+
+// SystemInfo matches GET /api/system/info with additive server_mode and capabilities fields.
+type SystemInfo struct {
+	Hostname             string              `json:"hostname"`
+	OSName               string              `json:"os_name"`
+	Uptime               string              `json:"uptime"`
+	CPUPercent           float64             `json:"cpu_percent"`
+	CPUTemp              *float64            `json:"cpu_temp"`
+	MemoryTotalMB        float64             `json:"memory_total_mb"`
+	MemoryUsedMB         float64             `json:"memory_used_mb"`
+	MemoryPercent        float64             `json:"memory_percent"`
+	DiskTotalGB          float64             `json:"disk_total_gb"`
+	DiskUsedGB           float64             `json:"disk_used_gb"`
+	DiskPercent          float64             `json:"disk_percent"`
+	IPAddresses          map[string]string   `json:"ip_addresses"`
+	SSHActive            bool                `json:"ssh_active"`
+	SSHEnabled           bool                `json:"ssh_enabled"`
+	MCPEnabled           bool                `json:"mcp_enabled"`
+	MCPPort              int                 `json:"mcp_port"`
+	MCPAuthEnabled       bool                `json:"mcp_auth_enabled"`
+	AdminDefaultPassword bool                `json:"admin_default_password"`
+	MDNSActive           bool                `json:"mdns_active"`
+	ServiceUser          string              `json:"service_user"`
+	AppVersion           string              `json:"app_version"`
+	ServerMode           config.ServerMode   `json:"server_mode"`
+	Capabilities         config.Capabilities `json:"capabilities"`
+}
+
+type LicenseItem struct {
+	Name    string  `json:"name"`
+	License string  `json:"license"`
+	Note    *string `json:"note"`
+}
+
+type LicenseGroup struct {
+	Category string        `json:"category"`
+	Items    []LicenseItem `json:"items"`
+}
+
+type LicensesResponse struct {
+	Filename string         `json:"filename"`
+	Groups   []LicenseGroup `json:"groups"`
+	FullText string         `json:"full_text"`
+}
+
+// Manager provides system status, admin auth endpoints, SSH, hostname, and power controls.
+type Manager struct {
+	cfg                config.Config
+	auth               *platform.AuthManager
+	runner             platform.CmdRunner
+	mcp                MCPStatusProvider
+	embeddedLicenses   string
+	logger             *slog.Logger
+	hostnameHelperPath string
+
+	mu             sync.Mutex
+	mockHostname   string
+	mockSSHActive  bool
+	mockSSHEnabled bool
+}
+
+// NewManager constructs a system Manager.
+func NewManager(
+	cfg config.Config,
+	auth *platform.AuthManager,
+	runner platform.CmdRunner,
+	mcp MCPStatusProvider,
+	embeddedLicenses string,
+	logger *slog.Logger,
+) *Manager {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Manager{
+		cfg:                cfg,
+		auth:               auth,
+		runner:             runner,
+		mcp:                mcp,
+		embeddedLicenses:   embeddedLicenses,
+		logger:             logger,
+		hostnameHelperPath: defaultHostnameHelperPath,
+		mockSSHActive:      true,
+		mockSSHEnabled:     true,
+	}
+}
+
+// SetMCPProvider attaches an MCPStatusProvider after initialization.
+func (m *Manager) SetMCPProvider(mcp MCPStatusProvider) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mcp = mcp
+}
+
+// RegisterRoutes mounts all /api/system endpoints onto mux.
+func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
+	requireAdmin := platform.RequireAdmin(m.auth)
+
+	mux.HandleFunc("GET /api/system/info", m.handleInfo)
+	mux.HandleFunc("GET /api/system/licenses", m.handleLicenses)
+	mux.HandleFunc("GET /api/system/admin/status", m.handleAdminStatus)
+	mux.HandleFunc("POST /api/system/admin/login", m.handleAdminLogin)
+	mux.HandleFunc("POST /api/system/admin/logout", m.handleAdminLogout)
+	mux.Handle("POST /api/system/admin/password", requireAdmin(http.HandlerFunc(m.handleAdminPassword)))
+
+	mux.Handle("POST /api/system/ssh",
+		platform.RequireCap(m.cfg.Capabilities, config.CapSSHControl)(http.HandlerFunc(m.handleSSH)),
+	)
+	mux.Handle("POST /api/system/hostname",
+		platform.RequireCap(m.cfg.Capabilities, config.CapHostnameControl)(
+			requireAdmin(http.HandlerFunc(m.handleHostname)),
+		),
+	)
+	mux.Handle("POST /api/system/reboot",
+		platform.RequireCap(m.cfg.Capabilities, config.CapPowerControl)(
+			requireAdmin(http.HandlerFunc(m.handleReboot)),
+		),
+	)
+	mux.Handle("POST /api/system/shutdown",
+		platform.RequireCap(m.cfg.Capabilities, config.CapPowerControl)(
+			requireAdmin(http.HandlerFunc(m.handleShutdown)),
+		),
+	)
+}
+
+func (m *Manager) currentHostname() string {
+	m.mu.Lock()
+	mockHN := m.mockHostname
+	m.mu.Unlock()
+	if m.cfg.MockMode && mockHN != "" {
+		return mockHN
+	}
+	hn, err := os.Hostname()
+	if err != nil || hn == "" {
+		return "musicbox"
+	}
+	return hn
+}
+
+func (m *Manager) mcpState() (bool, int, bool) {
+	m.mu.Lock()
+	provider := m.mcp
+	m.mu.Unlock()
+	if provider == nil {
+		return false, 8100, false
+	}
+	return provider.IsEnabled(), provider.Port(), provider.IsAuthEnabled()
+}
+
+// GetSystemInfo collects host metrics, network addresses, service states, and server mode capabilities.
+func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
+	hostname := m.currentHostname()
+	osName := "Linux (Raspberry Pi OS)"
+	if !m.cfg.MockMode {
+		if raw, err := os.ReadFile("/etc/os-release"); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if strings.HasPrefix(line, "PRETTY_NAME=") {
+					val := strings.TrimPrefix(line, "PRETTY_NAME=")
+					val = strings.Trim(strings.TrimSpace(val), `"`)
+					if val != "" {
+						osName = val
+					}
+					break
+				}
+			}
+		}
+	}
+
+	var uptimeSec uint64
+	if bootTime, err := host.BootTimeWithContext(ctx); err == nil {
+		nowSec := uint64(time.Now().Unix())
+		if nowSec > bootTime {
+			uptimeSec = nowSec - bootTime
+		}
+	}
+
+	cpuPct := 0.0
+	if pcts, err := cpu.PercentWithContext(ctx, 0, false); err == nil && len(pcts) > 0 {
+		cpuPct = round1(pcts[0])
+	}
+
+	var memTotalMB, memUsedMB, memPct float64
+	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
+		memTotalMB = round1(float64(vm.Total) / (1024 * 1024))
+		memUsedMB = round1(float64(vm.Used) / (1024 * 1024))
+		memPct = round1(vm.UsedPercent)
+	}
+
+	var diskTotalGB, diskUsedGB, diskPct float64
+	diskPath := "/"
+	if d, err := disk.UsageWithContext(ctx, diskPath); err == nil {
+		diskTotalGB = round1(float64(d.Total) / (1024 * 1024 * 1024))
+		diskUsedGB = round1(float64(d.Used) / (1024 * 1024 * 1024))
+		diskPct = round1(d.UsedPercent)
+	}
+
+	ips := collectIPv4Addresses()
+
+	var sshActive, sshEnabled, mdnsActive bool
+	if m.cfg.MockMode {
+		m.mu.Lock()
+		sshActive = m.mockSSHActive
+		sshEnabled = m.mockSSHEnabled
+		m.mu.Unlock()
+		mdnsActive = true
+	} else {
+		rAct := m.runner.Run(ctx, []string{"systemctl", "is-active", "ssh"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		sshActive = rAct.Code == 0 && strings.TrimSpace(rAct.Stdout) == "active"
+
+		rEnb := m.runner.Run(ctx, []string{"systemctl", "is-enabled", "ssh"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		sshEnabled = rEnb.Code == 0 && strings.TrimSpace(rEnb.Stdout) == "enabled"
+
+		rMdns := m.runner.Run(ctx, []string{"systemctl", "is-active", "avahi-daemon"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		mdnsActive = rMdns.Code == 0 && strings.TrimSpace(rMdns.Stdout) == "active"
+	}
+
+	mcpEnabled, mcpPort, mcpAuthEnabled := m.mcpState()
+
+	return SystemInfo{
+		Hostname:             hostname,
+		OSName:               osName,
+		Uptime:               formatUptime(uptimeSec),
+		CPUPercent:           cpuPct,
+		CPUTemp:              m.getCPUTemp(ctx),
+		MemoryTotalMB:        memTotalMB,
+		MemoryUsedMB:         memUsedMB,
+		MemoryPercent:        memPct,
+		DiskTotalGB:          diskTotalGB,
+		DiskUsedGB:           diskUsedGB,
+		DiskPercent:          diskPct,
+		IPAddresses:          ips,
+		SSHActive:            sshActive,
+		SSHEnabled:           sshEnabled,
+		MCPEnabled:           mcpEnabled,
+		MCPPort:              mcpPort,
+		MCPAuthEnabled:       mcpAuthEnabled,
+		AdminDefaultPassword: m.auth.IsDefaultPassword(),
+		MDNSActive:           mdnsActive,
+		ServiceUser:          getServiceUser(),
+		AppVersion:           config.AppVersion,
+		ServerMode:           m.cfg.Mode,
+		Capabilities:         m.cfg.Capabilities,
+	}
+}
+
+func (m *Manager) getCPUTemp(ctx context.Context) *float64 {
+	if m.cfg.MockMode {
+		v := 42.5
+		return &v
+	}
+	if raw, err := os.ReadFile("/sys/class/thermal/thermal_zone0/temp"); err == nil {
+		if val, pErr := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64); pErr == nil {
+			v := round1(val / 1000.0)
+			return &v
+		}
+	}
+	if temps, err := sensors.TemperaturesWithContext(ctx); err == nil {
+		for _, t := range temps {
+			if t.Temperature > 0 {
+				v := round1(t.Temperature)
+				return &v
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) handleInfo(w http.ResponseWriter, r *http.Request) {
+	platform.WriteJSON(w, http.StatusOK, m.GetSystemInfo(r.Context()))
+}
+
+func strPtr(s string) *string { return &s }
+
+func (m *Manager) handleLicenses(w http.ResponseWriter, r *http.Request) {
+	fullText := m.embeddedLicenses
+	if m.cfg.BaseDir != "" {
+		licPath := filepath.Join(m.cfg.BaseDir, "THIRD_PARTY_LICENSES.md")
+		if raw, err := os.ReadFile(licPath); err == nil {
+			fullText = string(raw)
+		}
+	}
+	if strings.TrimSpace(fullText) == "" {
+		fullText = "THIRD_PARTY_LICENSES.md 파일을 찾을 수 없습니다."
+	}
+
+	groups := []LicenseGroup{
+		{
+			Category: "Go 백엔드 모듈 (go.mod)",
+			Items: []LicenseItem{
+				{Name: "github.com/google/uuid", License: "BSD-3-Clause", Note: strPtr("v1.6.0")},
+				{Name: "github.com/gorilla/websocket", License: "BSD-2-Clause", Note: strPtr("v1.5.3")},
+				{Name: "github.com/shirou/gopsutil/v4", License: "BSD-3-Clause", Note: strPtr("v4.25.1")},
+			},
+		},
+		{
+			Category: "프론트엔드 라이브러리 (CDN)",
+			Items: []LicenseItem{
+				{Name: "Vue.js", License: "MIT", Note: strPtr("vue@3.5.13")},
+				{Name: "Tailwind CSS", License: "MIT", Note: strPtr("cdn.tailwindcss.com")},
+				{Name: "Lucide Icons", License: "ISC", Note: strPtr("lucide@0.469.0 · Feather (MIT) 포함")},
+			},
+		},
+		{
+			Category: "연계 시스템 도구 (OS 패키지 / 독립 바이너리)",
+			Items: []LicenseItem{
+				{Name: "yt-dlp", License: "Unlicense", Note: strPtr("독립 실행 파일 / YouTube 오디오 추출 엔진")},
+				{Name: "mpv", License: "GPL-2.0-or-later / LGPL-2.1-or-later", Note: strPtr("유튜브·인터넷 라디오·로컬 오디오 재생 엔진 (별도 OS 프로세스 실행)")},
+				{Name: "nginx", License: "BSD-2-Clause", Note: strPtr("선택적 HTTP/WebSocket 리버스 프록시")},
+				{Name: "swh-plugins", License: "GPL-2.0-or-later", Note: strPtr("실시간 볼륨 노멀라이저 LADSPA 필터 플러그인 (별도 PipeWire 필터 체인 실행)")},
+			},
+		},
+	}
+
+	platform.WriteJSON(w, http.StatusOK, LicensesResponse{
+		Filename: "THIRD_PARTY_LICENSES.md",
+		Groups:   groups,
+		FullText: fullText,
+	})
+}
+
+func (m *Manager) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Admin-Token")
+	platform.WriteJSON(w, http.StatusOK, map[string]bool{
+		"authenticated":       m.auth.ValidateToken(token),
+		"is_default_password": m.auth.IsDefaultPassword(),
+	})
+}
+
+func (m *Manager) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+	if req.Password == "" {
+		platform.WriteError(w, platform.ErrBadRequest("관리자 암호를 입력해주세요."))
+		return
+	}
+
+	clientIP := platform.ClientIP(r)
+	if rateErr := m.auth.CheckRateLimit("admin", clientIP); rateErr != nil {
+		platform.WriteError(w, rateErr)
+		return
+	}
+
+	if !m.auth.VerifyPassword(req.Password) {
+		m.auth.RecordAuthFailure(r.Context(), "admin", clientIP)
+		platform.WriteError(w, platform.ErrUnauthorized("관리자 암호가 일치하지 않습니다."))
+		return
+	}
+
+	m.auth.ClearAuthFailures("admin", clientIP)
+	tok, err := m.auth.CreateSession()
+	if err != nil {
+		platform.WriteError(w, platform.ErrInternal("세션 토큰 생성 실패"))
+		return
+	}
+	m.logger.Info("admin session unlocked", "ip", clientIP)
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":              "ok",
+		"token":               tok,
+		"is_default_password": m.auth.IsDefaultPassword(),
+		"expires_in":          int(platform.AdminSessionTTL.Seconds()),
+	})
+}
+
+func (m *Manager) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
+	m.auth.RevokeToken(r.Header.Get("X-Admin-Token"))
+	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (m *Manager) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+	if req.CurrentPassword == "" {
+		platform.WriteError(w, platform.ErrBadRequest("현재 관리자 암호를 입력해주세요."))
+		return
+	}
+
+	clientIP := platform.ClientIP(r)
+	if rateErr := m.auth.CheckRateLimit("admin", clientIP); rateErr != nil {
+		platform.WriteError(w, rateErr)
+		return
+	}
+
+	if !m.auth.VerifyPassword(req.CurrentPassword) {
+		m.auth.RecordAuthFailure(r.Context(), "admin", clientIP)
+		platform.WriteError(w, platform.ErrUnauthorized("현재 관리자 암호가 일치하지 않습니다."))
+		return
+	}
+
+	m.auth.ClearAuthFailures("admin", clientIP)
+	if err := m.auth.SetPassword(strings.TrimSpace(req.NewPassword)); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	m.auth.RevokeAllSessions()
+	newTok, err := m.auth.CreateSession()
+	if err != nil {
+		platform.WriteError(w, platform.ErrInternal("세션 토큰 생성 실패"))
+		return
+	}
+	m.logger.Info("admin password changed", "ip", clientIP)
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":              "ok",
+		"token":               newTok,
+		"is_default_password": false,
+		"message":             "관리자 암호가 변경되었습니다.",
+	})
+}
+
+func (m *Manager) verifySystemPassword(ctx context.Context, password, clientIP string) error {
+	if password == "" {
+		return platform.ErrBadRequest("비밀번호를 입력해주세요.")
+	}
+	if rateErr := m.auth.CheckRateLimit("sudo", clientIP); rateErr != nil {
+		return rateErr
+	}
+
+	if m.cfg.MockMode {
+		expected := os.Getenv("MUSIC_DASHBOARD_MOCK_PASSWORD")
+		if expected != "" && subtle.ConstantTimeCompare([]byte(password), []byte(expected)) != 1 {
+			m.auth.RecordAuthFailure(ctx, "sudo", clientIP)
+			return platform.ErrUnauthorized("비밀번호가 일치하지 않습니다.")
+		}
+		m.auth.ClearAuthFailures("sudo", clientIP)
+		return nil
+	}
+
+	res := m.runner.Run(ctx, []string{"sudo", "-k", "-S", "true"}, platform.CmdOptions{
+		Input: []byte(password + "\n"),
+	})
+	if res.Code != 0 {
+		m.auth.RecordAuthFailure(ctx, "sudo", clientIP)
+		return platform.ErrUnauthorized("비밀번호가 일치하지 않습니다.")
+	}
+	m.auth.ClearAuthFailures("sudo", clientIP)
+	return nil
+}
+
+func (m *Manager) handleSSH(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled  bool   `json:"enabled"`
+		Password string `json:"password"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+	if err := m.verifySystemPassword(r.Context(), req.Password, platform.ClientIP(r)); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	if m.cfg.MockMode {
+		m.mu.Lock()
+		m.mockSSHActive = req.Enabled
+		m.mockSSHEnabled = req.Enabled
+		m.mu.Unlock()
+		msg := "SSH가 비활성화되었습니다. (Windows mock)"
+		if req.Enabled {
+			msg = "SSH가 활성화되었습니다. (Windows mock)"
+		}
+		platform.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":      "ok",
+			"message":     msg,
+			"ssh_active":  req.Enabled,
+			"ssh_enabled": req.Enabled,
+		})
+		return
+	}
+
+	action := "disable"
+	if req.Enabled {
+		action = "enable"
+	}
+	res := m.runner.Run(r.Context(), []string{"sudo", "-S", "systemctl", action, "--now", "ssh"}, platform.CmdOptions{
+		Input: []byte(req.Password + "\n"),
+	})
+	if res.Code != 0 {
+		platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("SSH 상태 변경 실패: %s", res.Stderr)))
+		return
+	}
+
+	rAct := m.runner.Run(r.Context(), []string{"systemctl", "is-active", "ssh"}, platform.CmdOptions{})
+	isActive := rAct.Code == 0 && strings.TrimSpace(rAct.Stdout) == "active"
+	rEnb := m.runner.Run(r.Context(), []string{"systemctl", "is-enabled", "ssh"}, platform.CmdOptions{})
+	isEnabled := rEnb.Code == 0 && strings.TrimSpace(rEnb.Stdout) == "enabled"
+
+	msg := "SSH가 비활성화되었습니다."
+	if req.Enabled {
+		msg = "SSH가 활성화되었습니다."
+	}
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":      "ok",
+		"message":     msg,
+		"ssh_active":  isActive,
+		"ssh_enabled": isEnabled,
+	})
+}
+
+func (m *Manager) handleHostname(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hostname string `json:"hostname"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	newHostname := strings.ToLower(strings.TrimSpace(req.Hostname))
+	if newHostname == "" || !HostnameRegex.MatchString(newHostname) {
+		platform.WriteError(w, platform.ErrBadRequest(
+			"호스트 이름은 영문 소문자, 숫자, 하이픈(-)만 사용할 수 있으며 1~63자 이내(하이픈으로 시작·끝 불가)여야 합니다.",
+		))
+		return
+	}
+
+	oldHostname := m.currentHostname()
+	if strings.EqualFold(newHostname, oldHostname) {
+		platform.WriteError(w, platform.ErrBadRequest("현재 호스트 이름과 동일합니다."))
+		return
+	}
+
+	if m.cfg.MockMode {
+		m.mu.Lock()
+		m.mockHostname = newHostname
+		m.mu.Unlock()
+		m.logger.Info("hostname changed (mock)", "old", oldHostname, "new", newHostname)
+		platform.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":             "ok",
+			"hostname":           newHostname,
+			"restarted_services": []string{},
+			"message":            fmt.Sprintf("호스트 이름이 '%s'(으)로 변경되었습니다. (Windows mock)", newHostname),
+		})
+		return
+	}
+
+	if _, err := os.Stat(m.hostnameHelperPath); err != nil {
+		platform.WriteError(w, platform.ErrInternal(
+			"호스트 이름 변경 헬퍼(/usr/local/sbin/music-dashboard-set-hostname)가 설치되지 않았습니다. install.sh를 다시 실행하세요.",
+		))
+		return
+	}
+
+	res := m.runner.Run(r.Context(), []string{"sudo", "-n", m.hostnameHelperPath, newHostname}, platform.CmdOptions{})
+	if res.Code != 0 {
+		platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("호스트 이름 변경 실패: %s", res.Stderr)))
+		return
+	}
+
+	restarted := []string{}
+	rAvahi := m.runner.Run(r.Context(), []string{"systemctl", "is-active", "avahi-daemon"}, platform.CmdOptions{})
+	if rAvahi.Code == 0 && strings.TrimSpace(rAvahi.Stdout) == "active" {
+		restarted = append(restarted, "avahi-daemon")
+	}
+	for _, svc := range []string{"shairport-sync.service", "gmediarender.service"} {
+		rUsr := m.runner.Run(r.Context(), []string{"systemctl", "--user", "is-active", svc}, platform.CmdOptions{})
+		if rUsr.Code == 0 && strings.TrimSpace(rUsr.Stdout) == "active" {
+			rRst := m.runner.Run(r.Context(), []string{"systemctl", "--user", "restart", svc}, platform.CmdOptions{})
+			if rRst.Code == 0 {
+				restarted = append(restarted, svc)
+			}
+		}
+	}
+
+	m.logger.Info("hostname changed", "old", oldHostname, "new", newHostname)
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":             "ok",
+		"hostname":           newHostname,
+		"restarted_services": restarted,
+		"message":            fmt.Sprintf("호스트 이름이 '%s'(으)로 변경되었습니다.", newHostname),
+	})
+}
+
+func (m *Manager) handleReboot(w http.ResponseWriter, r *http.Request) {
+	if m.cfg.MockMode {
+		platform.WriteJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"message": "Windows mock: reboot triggered",
+		})
+		return
+	}
+	m.logger.Info("system reboot requested by authenticated admin session")
+	res := m.runner.Run(r.Context(), []string{"sudo", "reboot"}, platform.CmdOptions{})
+	if res.Code != 0 {
+		platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("재부팅 명령 실패: %s", res.Stderr)))
+		return
+	}
+	platform.WriteJSON(w, http.StatusOK, map[string]string{
+		"status":  "ok",
+		"message": "재부팅을 시작합니다.",
+	})
+}
+
+func (m *Manager) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if m.cfg.MockMode {
+		platform.WriteJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"message": "Windows mock: shutdown triggered",
+		})
+		return
+	}
+	m.logger.Info("system shutdown requested by authenticated admin session")
+	res := m.runner.Run(r.Context(), []string{"sudo", "poweroff"}, platform.CmdOptions{})
+	if res.Code != 0 {
+		platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("종료 명령 실패: %s", res.Stderr)))
+		return
+	}
+	platform.WriteJSON(w, http.StatusOK, map[string]string{
+		"status":  "ok",
+		"message": "시스템을 종료합니다.",
+	})
+}
+
+func collectIPv4Addresses() map[string]string {
+	ips := make(map[string]string)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ips
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			if _, exists := ips[iface.Name]; !exists {
+				ips[iface.Name] = ip4.String()
+			}
+		}
+	}
+	return ips
+}
+
+func getServiceUser() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	if u := os.Getenv("USERNAME"); u != "" {
+		return u
+	}
+	return "user"
+}
+
+func formatUptime(seconds uint64) string {
+	days := seconds / (24 * 3600)
+	hours := (seconds % (24 * 3600)) / 3600
+	minutes := (seconds % 3600) / 60
+	if days > 0 {
+		return fmt.Sprintf("%d일 %d시간 %d분", days, hours, minutes)
+	}
+	return fmt.Sprintf("%d시간 %d분", hours, minutes)
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
