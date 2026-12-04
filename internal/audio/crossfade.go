@@ -165,17 +165,17 @@ func (e *Engine) setLiveSourceVolume(ctx context.Context, sourceID string, vol i
 	switch sourceID {
 	case "youtube":
 		if yt != nil {
-			yt.SetVolumeProperty(ctx, clamped)
+			yt.SetLiveVolume(ctx, clamped)
 		}
 		return
 	case "radio":
 		if rad != nil {
-			rad.SetVolumeProperty(ctx, clamped)
+			rad.SetLiveVolume(ctx, clamped)
 		}
 		return
 	case "local":
 		if loc != nil {
-			loc.SetVolumeProperty(ctx, clamped)
+			loc.SetLiveVolume(ctx, clamped)
 		}
 		return
 	}
@@ -284,12 +284,62 @@ func (e *Engine) restoreRestartedSourceVolume(ctx context.Context, sourceID stri
 	}
 }
 
+func isInternalPlayer(sourceID string) bool {
+	return sourceID == "youtube" || sourceID == "radio" || sourceID == "local"
+}
+
+func (e *Engine) ensureMPVPlaybackVolume(ctx context.Context, newSource string, newTargetVol, savedMPVVol int) {
+	if e.cfg.MockMode || savedMPVVol <= 0 {
+		return
+	}
+	okRounds := 0
+	for i := 0; i < 12; i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		if newTargetVol > 0 {
+			e.setLiveSourceVolume(ctx, newSource, newTargetVol, nil)
+		}
+		inputs := e.GetActiveSinkInputs(ctx)
+		allMatched := true
+		foundMPV := false
+		for _, inp := range inputs {
+			if inp.SourceKey == "mpv" {
+				foundMPV = true
+				if inp.Volume != savedMPVVol {
+					allMatched = false
+					e.runner.Run(ctx, []string{"pactl", "set-sink-input-volume", fmt.Sprintf("%d", inp.ID), fmt.Sprintf("%d%%", savedMPVVol)}, platform.CmdOptions{Timeout: 2 * time.Second})
+				}
+			}
+		}
+		if foundMPV && allMatched {
+			okRounds++
+			if okRounds >= 2 {
+				return
+			}
+		} else {
+			okRounds = 0
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 // RunCrossfadeSwitch executes the 2-second 20-step crossfade from oldSource to newSource with early-abort rollback.
 func (e *Engine) RunCrossfadeSwitch(ctx context.Context, oldSource, newSource string, fadeInNew bool, newTargetVol int) {
 	fadingKeys := []string{oldSource, newSource}
-	if oldSource == "youtube" || oldSource == "radio" || oldSource == "local" ||
-		newSource == "youtube" || newSource == "radio" || newSource == "local" {
+	if isInternalPlayer(oldSource) || isInternalPlayer(newSource) {
 		fadingKeys = append(fadingKeys, "mpv")
+	}
+
+	savedMPVVol := 100
+	if isInternalPlayer(oldSource) || isInternalPlayer(newSource) {
+		if v := e.LoadSourceVolumes()["mpv"].Volume; v > 0 {
+			savedMPVVol = clampInt(v, 1, 150)
+		}
 	}
 
 	e.crossfadeMu.Lock()
@@ -412,9 +462,18 @@ func (e *Engine) RunCrossfadeSwitch(ctx context.Context, oldSource, newSource st
 
 	e.stopSourceForSwitch(ctx, oldSource)
 
-	bothInternal := (oldSource == "youtube" || oldSource == "radio" || oldSource == "local") &&
-		(newSource == "youtube" || newSource == "radio" || newSource == "local")
-	if !bothInternal {
+	if fadeInNew && newTargetVol >= 0 {
+		e.setLiveSourceVolume(ctx, newSource, newTargetVol, nil)
+	}
+
+	if isInternalPlayer(oldSource) || isInternalPlayer(newSource) {
+		e.restoreSourceVolumeRecord(ctx, "mpv", savedMPVVol)
+		if isInternalPlayer(newSource) && !e.cfg.MockMode {
+			e.ensureMPVPlaybackVolume(ctx, newSource, newTargetVol, savedMPVVol)
+		}
+	}
+
+	if !isInternalPlayer(oldSource) {
 		e.restoreSourceVolumeRecord(ctx, oldSource, oldVol)
 		if oldSource == "airplay" || oldSource == "dlna" {
 			e.restoreRestartedSourceVolume(ctx, oldSource, oldVol)

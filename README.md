@@ -125,6 +125,8 @@ chmod +x install.sh
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 등록 및 `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 
+> **업그레이드 안내**: 추후 새 버전으로 업그레이드할 때는 `uninstall.sh` 없이 `git pull && ./install.sh`만 다시 실행하면 기존 설정(`~/.config/music-dashboard/`)과 재생 기록(`data/`)을 유지한 채 최신 바이너리로 교체·재시작됩니다.
+
 ### 2. Nginx 설정만 단독 재실행하기
 
 포트나 호스트명을 변경해 Nginx 리버스 프록시만 다시 설정하려면 `setup-nginx.sh`를 단독 실행할 수 있습니다. 기존에 다른 Nginx 사이트가 있으면 삭제하지 않고 호스트명 또는 별도 포트 분기로 공존 구성하며, 80포트를 다른 웹서버가 점유 중이면 자동으로 건너뜁니다.

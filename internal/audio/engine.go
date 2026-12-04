@@ -46,6 +46,7 @@ type YouTubePlayer interface {
 	LatestRecentTitle() string
 	Volume() int
 	SetVolumeProperty(ctx context.Context, vol int)
+	SetLiveVolume(ctx context.Context, vol int)
 	SetMuteProperty(ctx context.Context, muted bool)
 	PauseToggle(ctx context.Context) (bool, error)
 	Stop(ctx context.Context)
@@ -63,6 +64,7 @@ type RadioPlayer interface {
 	LastChannelID() string
 	Volume() int
 	SetVolumeProperty(ctx context.Context, vol int)
+	SetLiveVolume(ctx context.Context, vol int)
 	SetMuteProperty(ctx context.Context, muted bool)
 	PauseToggle(ctx context.Context) (bool, error)
 	Stop(ctx context.Context)
@@ -78,6 +80,7 @@ type LocalPlayer interface {
 	HasResumableQueue() (bool, string, int)
 	Volume() int
 	SetVolumeProperty(ctx context.Context, vol int)
+	SetLiveVolume(ctx context.Context, vol int)
 	Stop(ctx context.Context)
 	PauseToggle(ctx context.Context) (bool, error)
 	JumpQueue(ctx context.Context, index int) (map[string]any, error)

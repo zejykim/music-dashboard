@@ -18,7 +18,7 @@ music-dashboard/
 │   ├── main_test.go
 │   └── contract_test.go               # dedicated/shared 블랙박스 HTTP·WS·MCP 계약 테스트
 ├── internal/
-│   ├── config/                        # AppVersion("2.0.0"), ServerMode(dedicated/shared), Capabilities 6종 우선순위 로드, MockMode, slog stderr 로거
+│   ├── config/                        # AppVersion("2.0.1"), ServerMode(dedicated/shared), Capabilities 6종 우선순위 로드, MockMode, slog stderr 로거
 │   ├── platform/                      # CmdRunner(run_cmd/stream), fsatomic(0600 임시파일→os.Rename), auth(PBKDF2·30분 슬라이딩·5회 429), mpv JSON IPC, httpjson(AppError·RequireAdmin·RequireCap)
 │   ├── system/                        # 시스템 리소스(gopsutil/v4), server_mode/capabilities, embedded/disk 라이선스, 관리자 인증, SSH sudo, 호스트명 헬퍼, 전원 관리
 │   ├── services/                      # MANAGED_SERVICES(optional 4개 포함) 병렬 systemctl show, shared 모드 system 스코프 403 차단, LineInHook
@@ -61,7 +61,7 @@ music-dashboard/
   - 우선순위: 환경변수(`MUSIC_DASHBOARD_MODE`, `MUSIC_DASHBOARD_CAP_*`) > `~/.config/music-dashboard/server_mode.json` > 기본값 `dedicated`.
   - `shared` 모드에서는 호스트 전역 제어 6종(`power_control`, `hostname_control`, `ssh_control`, `apt_updates`, `usb_mount_control`, `system_services_control`)을 `platform.RequireCap`, `updates` WS 가드, MCP `services_control` 가드에서 차단(`403` / `feature_disabled`)하고 프론트엔드에서도 배지/잠금 UI로 반영한다. 유저 스코프 서비스 및 오디오·미디어 재생은 계속 허용된다.
 - **버전 표기 및 Mock 모드**:
-  - [internal/config/config.go](internal/config/config.go)의 `AppVersion`을 단일 소스로 관리하며, 내부 앱/API/MCP/UI는 `v` 없이(`2.0.0`) 표기하고 GitHub 릴리스 태그만 `v` 접두사(`v2.0.0`)를 사용한다.
+  - [internal/config/config.go](internal/config/config.go)의 `AppVersion`을 단일 소스로 관리하며, 내부 앱/API/MCP/UI는 `v` 없이(`2.0.1`) 표기하고 GitHub 릴리스 태그만 `v` 접두사(`v2.0.1`)를 사용한다.
   - Windows 실행 또는 `--mock` / `MUSIC_DASHBOARD_MOCK=1` 시 실제 Linux 명령 없이 Mock 응답을 반환하며, 테스트 비밀번호는 `MUSIC_DASHBOARD_MOCK_PASSWORD` 환경변수로만 주입한다.
 - **2계층 인증, 파일 원자성 및 경로 보안**:
   - 리눅스 계정 비밀번호(`sudo -k -S true`)는 `POST /api/system/ssh`만 검증하며, 관리 탭·전원·호스트명·MCP 제어·업데이트는 `X-Admin-Token` 30분 슬라이딩 세션으로 보호한다(둘 다 IP별 5회 실패 시 5분 `429` 잠금).
@@ -70,7 +70,7 @@ music-dashboard/
   - `local` 탐색·재생은 `filepath.EvalSymlinks` 기반 허용 루트(`/media`, `/mnt`, `/run/media`, `MUSIC_DASHBOARD_LOCAL_DIRS`) 검증으로 경로 탈출(`403`)을 차단하며, `mount_linux.go`/`mount_other.go`로 OS별 마운트 경계를 판별한다.
 - **MCP, 오디오 DSP·크로스페이드 및 프론트엔드 불변식**:
   - MCP는 Streamable HTTP(`/mcp`)만 노출하며, 35개 도구 모두 `annotations`를 포함하고 `Origin` 검증(`403`) 및 선택적 Bearer 인증(`401`, 기본 `OFF`)을 적용한다.
-  - 오디오: 2.0초/20단계 크로스페이드(`NOTIFICATION_MEDIA_ROLES` 제외, 5스텝 내 조기 중단 롤백, `_fading_sources` 0% 저장 방지), `mono_downmix -> normalizer_sink -> 물리 DAC` 체인 직렬화, `wpctl inspect` `node.name` 매칭 출력 전환, Line-In 유휴 5초 자동 복구, Corked AirPlay/DLNA 필터링 및 BT `BT_TRANSPORT_GRACE_SECONDS`(6초) 가드, 블루투스 BlueALSA + PipeWire 듀얼 백엔드.
+  - 오디오: 2.0초/20단계 크로스페이드(`NOTIFICATION_MEDIA_ROLES` 제외, 5스텝 내 조기 중단 롤백, `_fading_sources` 0% 저장 방지, `SetLiveVolume`과 `m.volume` 분리·`GetStatus` `IsSourceFading` 가드·전환 후 `"mpv"` PipeWire/WirePlumber 볼륨 복원), `mono_downmix -> normalizer_sink -> 물리 DAC` 체인 직렬화, `wpctl inspect` `node.name` 매칭 출력 전환, Line-In 유휴 5초 자동 복구, Corked AirPlay/DLNA 필터링 및 BT `BT_TRANSPORT_GRACE_SECONDS`(6초) 가드, 블루투스 BlueALSA + PipeWire 듀얼 백엔드.
   - 프론트엔드: `lucide@0.469.0`은 `window.lucide.createElement()` 기반 `renderLucideSafely()`로 Vue VDOM 충돌을 방지하며, FOUC 방지 테마 프리로드와 `.dsp-dot`/`.dsp-btn-*` 정적 CSS 클래스를 유지한다.
   - 셸 스크립트(`install.sh`, `setup-nginx.sh`, `scripts/*`)와 서비스 유닛(`music-dashboard.service`)은 항상 LF(`\n`) 줄바꿈을 유지한다.
 

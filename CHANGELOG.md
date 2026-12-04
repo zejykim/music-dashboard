@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-04
+
+### Fixed
+- **유튜브 · 라디오 · 로컬 음악 간 크로스페이드 무음 수정**: `mpv`를 공유하는 내장 미디어(유튜브, 라디오, 로컬 USB) 간 크로스페이드 전환 시 볼륨이 `0`으로 고정되어 후속 재생 소리가 나지 않던 문제를 수정했습니다.
+- **인플레이스 업그레이드 안정화**: 이미 실행 중인 서버에서 `uninstall.sh` 없이 `install.sh`를 재실행해 업그레이드할 때 최신 소스 재빌드 및 실행 중인 서비스 자동 재시작이 보장되도록 수정했습니다.
+
 ## [2.0.0] - 2026-12-03
 
 ### Added
@@ -119,6 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP MCP 서버**: AI 에이전트 연동을 위한 오디오·유튜브·라디오·블루투스·서비스·시스템 원격 제어 및 On/Off 관리
 - **자동 설치 및 Nginx 공존 구성**: systemd user service·lingering·sudoers 자동 설정(`install.sh`) 및 단독/다중 서비스 환경 자동 판별 Nginx 리버스 프록시 설정(`setup-nginx.sh`)
 
+[2.0.1]: https://github.com/zejykim/music-dashboard/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/zejykim/music-dashboard/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/zejykim/music-dashboard/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/zejykim/music-dashboard/compare/v1.3.1...v1.4.0

@@ -55,6 +55,7 @@ type AudioCoordinator interface {
 	IsSourceStillActive(ctx context.Context, sourceID string, freshAudible bool) bool
 	SuspendLineInForDigital(ctx context.Context, waitIdle bool) bool
 	IsMPVMuted() bool
+	IsSourceFading(sourceKey string) bool
 	SetCurrentCrossfadeTarget(target string)
 	StartCrossfadeSwitch(ctx context.Context, oldSource, newSource string, fadeInNew bool, newTargetVol int)
 	StopPlayer(ctx context.Context, sourceID string)
@@ -499,6 +500,18 @@ func (m *Manager) SetVolumeProperty(ctx context.Context, vol int) {
 	m.mu.Lock()
 	m.volume = vol
 	m.mu.Unlock()
+	if !m.cfg.MockMode {
+		_ = m.ipc.SetProperty(ctx, "volume", vol)
+	}
+}
+
+// SetLiveVolume adjusts the active local mpv IPC volume without mutating m.volume.
+func (m *Manager) SetLiveVolume(ctx context.Context, vol int) {
+	if vol < 0 {
+		vol = 0
+	} else if vol > 100 {
+		vol = 100
+	}
 	if !m.cfg.MockMode {
 		_ = m.ipc.SetProperty(ctx, "volume", vol)
 	}
@@ -1071,13 +1084,19 @@ func (m *Manager) GetStatus(ctx context.Context) LocalStatus {
 		if b, ok := pauseV.(bool); ok {
 			isPaused = b
 		}
-		if f, ok := asFloat(volV); ok {
-			vol = int(f)
+		ac := m.coordinator()
+		fading := ac != nil && ac.IsSourceFading("local")
+		if !fading {
+			if f, ok := asFloat(volV); ok {
+				vol = int(f)
+			}
 		}
 
 		m.mu.Lock()
 		m.isPaused = isPaused
-		m.volume = vol
+		if !fading {
+			m.volume = vol
+		}
 		if pStr, ok := pathV.(string); ok && pStr != "" {
 			for i, q := range m.queue {
 				if q.Path == pStr {

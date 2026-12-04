@@ -48,6 +48,11 @@ func (e *Engine) SetAutoSwitchEnabled(enabled bool) error {
 	return nil
 }
 
+// IsSourceFading reports whether sourceKey (or its shared "mpv" backend) is currently crossfading.
+func (e *Engine) IsSourceFading(sourceKey string) bool {
+	return e.isSourceFading(sourceKey)
+}
+
 func (e *Engine) isSourceFading(sourceKey string) bool {
 	e.crossfadeMu.Lock()
 	defer e.crossfadeMu.Unlock()
@@ -208,7 +213,7 @@ func (e *Engine) GetSourceVolumesInfo(ctx context.Context, activeInputs []SinkIn
 		}
 	}
 
-	yt, rad, _ := e.getPlayers()
+	yt, rad, loc := e.getPlayers()
 	e.lineInMu.Lock()
 	liAutoPaused := e.lineInAutoPaused
 	e.lineInMu.Unlock()
@@ -258,7 +263,7 @@ func (e *Engine) GetSourceVolumesInfo(ctx context.Context, activeInputs []SinkIn
 		} else {
 			isInternalActive := false
 			if k == "mpv" {
-				isInternalActive = (yt != nil && yt.IsPlaying()) || (rad != nil && rad.IsPlaying())
+				isInternalActive = (yt != nil && yt.IsPlaying()) || (rad != nil && rad.IsPlaying()) || (loc != nil && loc.IsPlaying())
 			}
 			results = append(results, AudioSourceInfo{
 				ID:          k,
@@ -328,12 +333,15 @@ func (e *Engine) SetSourceVolume(ctx context.Context, sourceID string, volume in
 
 	if sourceID == "mpv" && !matched {
 		ipcVol := clampInt(volClamped, 0, 100)
-		yt, rad, _ := e.getPlayers()
+		yt, rad, loc := e.getPlayers()
 		if yt != nil {
 			yt.SetVolumeProperty(ctx, ipcVol)
 		}
 		if rad != nil {
 			rad.SetVolumeProperty(ctx, ipcVol)
+		}
+		if loc != nil {
+			loc.SetVolumeProperty(ctx, ipcVol)
 		}
 	}
 

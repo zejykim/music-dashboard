@@ -126,12 +126,14 @@ BUNDLED_BIN="$SCRIPT_DIR/dist/music-dashboard-linux-${GO_ARCH}"
 TARGET_BIN="$SCRIPT_DIR/music-dashboard"
 if [ -f "$BUNDLED_BIN" ]; then
     install -m 0755 "$BUNDLED_BIN" "$TARGET_BIN"
-elif [ -x "$TARGET_BIN" ]; then
-    echo "   기존 실행 파일($TARGET_BIN)을 사용합니다."
 elif command -v go >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/go.mod" ]; then
     echo "   Go 툴체인으로 정적 바이너리를 빌드합니다 (GOOS=linux GOARCH=${GO_ARCH})..."
-    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" go build -trimpath -ldflags="-s -w" -o "$TARGET_BIN" ./cmd/music-dashboard
-    chmod 0755 "$TARGET_BIN"
+    BUILD_TMP="$(mktemp "${SCRIPT_DIR}/.music-dashboard.build.XXXXXX")"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" go build -trimpath -ldflags="-s -w" -o "$BUILD_TMP" ./cmd/music-dashboard
+    install -m 0755 "$BUILD_TMP" "$TARGET_BIN"
+    rm -f "$BUILD_TMP"
+elif [ -x "$TARGET_BIN" ]; then
+    echo "   기존 실행 파일($TARGET_BIN)을 사용합니다."
 else
     echo "❌ 실행 가능한 music-dashboard 바이너리를 찾을 수 없습니다." >&2
     echo "   dist/music-dashboard-linux-${GO_ARCH} 또는 Go 1.24+ 환경이 필요합니다." >&2
@@ -375,7 +377,8 @@ EOF
 fi
 
 systemctl --user daemon-reload
-systemctl --user enable --now music-dashboard.service
+systemctl --user enable music-dashboard.service
+systemctl --user restart music-dashboard.service
 if systemctl --user is-active --quiet wireplumber.service 2>/dev/null; then
     systemctl --user restart wireplumber.service || true
 fi

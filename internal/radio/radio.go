@@ -28,6 +28,7 @@ type AudioCoordinator interface {
 	IsSourceStillActive(ctx context.Context, sourceID string, freshAudible bool) bool
 	SuspendLineInForDigital(ctx context.Context, waitIdle bool) bool
 	IsMPVMuted() bool
+	IsSourceFading(sourceKey string) bool
 	SetCurrentCrossfadeTarget(target string)
 	StartCrossfadeSwitch(ctx context.Context, oldSource, newSource string, fadeInNew bool, newTargetVol int)
 	StopPlayer(ctx context.Context, sourceID string)
@@ -360,6 +361,16 @@ func (m *Manager) SetVolumeProperty(ctx context.Context, vol int) {
 	m.mu.Lock()
 	m.volume = vol
 	m.mu.Unlock()
+	_ = m.ipc.SetProperty(ctx, "volume", vol)
+}
+
+// SetLiveVolume adjusts the active radio mpv IPC volume without mutating m.volume.
+func (m *Manager) SetLiveVolume(ctx context.Context, vol int) {
+	if vol < 0 {
+		vol = 0
+	} else if vol > 100 {
+		vol = 100
+	}
 	_ = m.ipc.SetProperty(ctx, "volume", vol)
 }
 
