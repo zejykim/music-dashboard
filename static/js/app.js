@@ -92,6 +92,7 @@ createApp({
 
     // 블루투스 상태
     const bluetooth = ref({
+      available: true,
       powered: false,
       discoverable: false,
       pairable: false,
@@ -207,7 +208,15 @@ createApp({
       admin_default_password: true,
       mdns_active: false,
       service_user: '',
+      app_port: 8000,
       app_version: '',
+      app_icon: 'music',
+      app_icon_version: '',
+      wifi_available: false,
+      wifi_enabled: false,
+      wifi_manageable: false,
+      wifi_ssid: '',
+      wifi_signal: 0,
       server_mode: 'dedicated',
       capabilities: {
         power_control: true,
@@ -261,8 +270,110 @@ createApp({
 
     const showHostnameModal = ref(false);
     const hostnameInput = ref('');
+    const hostnameIconInput = ref('music');
+    const customIconPreviewUrl = ref('');
+    let pendingCustomIconBlob = null;
     const hostnameLoading = ref(false);
     const hostnameError = ref('');
+    const wifiLoading = ref(false);
+    const wifiNetworks = ref([]);
+    const wifiScanLoading = ref(false);
+    const wifiConnectLoading = ref(false);
+    const wifiError = ref('');
+    const selectedWifiSsid = ref('');
+    const wifiPasswordInput = ref('');
+    const showHiddenWifiForm = ref(false);
+    const hiddenWifiSsid = ref('');
+    const hiddenWifiPassword = ref('');
+
+    const customIconUrl = computed(() => {
+      if (system.value.app_icon !== 'custom') return '';
+      const ver = system.value.app_icon_version || '1';
+      return `/api/system/icon/custom.png?v=${encodeURIComponent(ver)}`;
+    });
+
+    const modalIconPreviewUrl = computed(() => {
+      if (hostnameIconInput.value !== 'custom') return '';
+      return customIconPreviewUrl.value || customIconUrl.value;
+    });
+
+    const appIconPresets = [
+      { id: 'music', label: '음표' },
+      { id: 'headphones', label: '헤드폰' },
+      { id: 'speaker', label: '스피커' },
+      { id: 'radio', label: '라디오' },
+      { id: 'disc', label: '레코드' },
+      { id: 'mic', label: '마이크' },
+      { id: 'volume-2', label: '사운드' },
+      { id: 'home', label: '홈' },
+      { id: 'tv', label: 'TV' },
+      { id: 'coffee', label: '카페' },
+      { id: 'star', label: '스타' },
+      { id: 'heart', label: '하트' }
+    ];
+
+    let lastAppliedFaviconKey = '';
+    const applyFavicon = (iconId, iconVersion) => {
+      const next = iconId || 'music';
+      const ver = iconVersion || '';
+      const key = `${next}:${ver}`;
+      if (lastAppliedFaviconKey === key) return;
+      lastAppliedFaviconKey = key;
+      const href = `/api/system/favicon?v=${encodeURIComponent(ver || `${next}_${Date.now()}`)}`;
+      const mimeType = next === 'custom' ? 'image/png' : 'image/svg+xml';
+      const iconEl = document.getElementById('app-favicon');
+      const shortcutEl = document.getElementById('app-shortcut-favicon');
+      if (iconEl) {
+        iconEl.setAttribute('type', mimeType);
+        iconEl.setAttribute('href', href);
+      }
+      if (shortcutEl) {
+        shortcutEl.setAttribute('type', mimeType);
+        shortcutEl.setAttribute('href', href);
+      }
+    };
+
+    const resizeImageToSquarePNG = (file, size = 256) => {
+      return new Promise((resolve, reject) => {
+        const objUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+            if (!side) {
+              URL.revokeObjectURL(objUrl);
+              reject(new Error('유효한 이미지 크기를 확인할 수 없습니다.'));
+              return;
+            }
+            const sx = Math.floor(((img.naturalWidth || img.width) - side) / 2);
+            const sy = Math.floor(((img.naturalHeight || img.height) - side) / 2);
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+            canvas.toBlob((blob) => {
+              URL.revokeObjectURL(objUrl);
+              if (!blob) {
+                reject(new Error('PNG 이미지 변환에 실패했습니다.'));
+                return;
+              }
+              resolve(blob);
+            }, 'image/png');
+          } catch (err) {
+            URL.revokeObjectURL(objUrl);
+            reject(err);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          reject(new Error('이미지를 불러올 수 없습니다.'));
+        };
+        img.src = objUrl;
+      });
+    };
 
     const mcpEndpoints = computed(() => {
       const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
@@ -746,8 +857,12 @@ createApp({
       }
     };
 
+    const isTabDisabled = (tabId) => {
+      return tabId === 'bluetooth' && bluetooth.value && bluetooth.value.available === false;
+    };
+
     const selectTab = (tabId) => {
-      if (navDidDrag) return;
+      if (navDidDrag || isTabDisabled(tabId)) return;
       if (isAdminTab(tabId) && !adminAuthenticated.value) {
         promptAdminUnlock({ type: 'tab', tabId });
         return;
@@ -802,8 +917,13 @@ createApp({
         if (actionToRun) {
           if (actionToRun.type === 'tab') {
             activeTab.value = actionToRun.tabId;
-            if (actionToRun.tabId === 'services' && system.value.mcp_auth_enabled) {
-              fetchMcpToken();
+            if (actionToRun.tabId === 'services') {
+              if (system.value.mcp_auth_enabled) {
+                fetchMcpToken();
+              }
+              if (system.value.wifi_enabled && system.value.wifi_manageable) {
+                fetchWifiNetworks(false);
+              }
             }
           } else if (actionToRun.type === 'power') {
             showPowerModal.value = true;
@@ -925,6 +1045,9 @@ createApp({
         if (res.ok) {
           const data = await res.json();
           bluetooth.value = data;
+          if (data.available === false && activeTab.value === 'bluetooth') {
+            activeTab.value = 'audio';
+          }
           if (scannedDevices.value.length > 0 && Array.isArray(data.devices)) {
             const pairedSet = new Set(
               data.devices.filter(d => d.paired).map(d => (d.mac || '').toUpperCase())
@@ -1149,8 +1272,13 @@ createApp({
         if (res.ok) {
           const prevTempNull = system.value.cpu_temp === null;
           const prevServerMode = system.value.server_mode;
+          const prevAppIcon = system.value.app_icon;
+          const prevAppIconVer = system.value.app_icon_version;
+          const prevWifiAvail = system.value.wifi_available;
+          const prevWifiEnabled = system.value.wifi_enabled;
           const data = await res.json();
           system.value = data;
+          applyFavicon(data.app_icon || 'music', data.app_icon_version || '');
           if (typeof data.admin_default_password === 'boolean') {
             adminDefaultPassword.value = data.admin_default_password;
           }
@@ -1160,7 +1288,14 @@ createApp({
           if (activeTab.value === 'services' && adminAuthenticated.value && data.mcp_auth_enabled && !mcpAuthToken.value) {
             fetchMcpToken();
           }
-          if ((data.cpu_temp === null) !== prevTempNull || data.server_mode !== prevServerMode) {
+          if (
+            (data.cpu_temp === null) !== prevTempNull ||
+            data.server_mode !== prevServerMode ||
+            data.app_icon !== prevAppIcon ||
+            data.app_icon_version !== prevAppIconVer ||
+            data.wifi_available !== prevWifiAvail ||
+            data.wifi_enabled !== prevWifiEnabled
+          ) {
             refreshIcons();
           }
         }
@@ -1264,57 +1399,163 @@ createApp({
       }
     };
 
-    // 호스트 이름 변경 모달 제어 (대시보드 관리자 세션 기반)
+    const clearPendingCustomIcon = () => {
+      if (customIconPreviewUrl.value && customIconPreviewUrl.value.startsWith('blob:')) {
+        URL.revokeObjectURL(customIconPreviewUrl.value);
+      }
+      customIconPreviewUrl.value = '';
+      pendingCustomIconBlob = null;
+    };
+
+    const selectPresetIcon = (iconId) => {
+      clearPendingCustomIcon();
+      hostnameIconInput.value = iconId;
+      refreshIcons();
+    };
+
+    const triggerCustomIconPicker = () => {
+      const el = document.getElementById('custom-icon-file-input');
+      if (el) {
+        el.value = '';
+        el.click();
+      }
+    };
+
+    const onCustomIconFileChange = async (event) => {
+      const file = event?.target?.files?.[0];
+      if (!file) return;
+      hostnameError.value = '';
+      try {
+        const pngBlob = await resizeImageToSquarePNG(file, 256);
+        clearPendingCustomIcon();
+        pendingCustomIconBlob = pngBlob;
+        customIconPreviewUrl.value = URL.createObjectURL(pngBlob);
+        hostnameIconInput.value = 'custom';
+      } catch (err) {
+        hostnameError.value = err.message || '이미지 처리에 실패했습니다.';
+      }
+    };
+
+    // 호스트 이름 및 아이콘 변경 모달 제어 (대시보드 관리자 세션 기반)
     const openHostnameModal = () => {
       if (!adminAuthenticated.value) {
         promptAdminUnlock({ type: 'hostname' });
         return;
       }
+      clearPendingCustomIcon();
       hostnameInput.value = system.value.hostname || '';
+      hostnameIconInput.value = system.value.app_icon || 'music';
       hostnameError.value = '';
       showHostnameModal.value = true;
       refreshIcons();
       nextTick(() => {
-        const input = document.getElementById('hostname-edit-input');
-        if (input) {
-          input.focus();
-          input.select();
+        if (hasCapability('hostname_control')) {
+          const input = document.getElementById('hostname-edit-input');
+          if (input) {
+            input.focus();
+            input.select();
+          }
         }
       });
     };
 
     const closeHostnameModal = () => {
       if (hostnameLoading.value) return;
+      clearPendingCustomIcon();
       showHostnameModal.value = false;
       hostnameError.value = '';
     };
 
     const submitHostnameChange = async () => {
+      const canRenameHost = hasCapability('hostname_control');
       const nextHost = (hostnameInput.value || '').trim().toLowerCase();
-      if (!nextHost) {
+      const currentHost = (system.value.hostname || '').trim().toLowerCase();
+      const nextIcon = hostnameIconInput.value || 'music';
+      const currentIcon = system.value.app_icon || 'music';
+
+      const hostChanged = canRenameHost && nextHost !== currentHost;
+      const customUploadPending = !!pendingCustomIconBlob;
+      const iconChanged = customUploadPending || (nextIcon !== 'custom' && nextIcon !== currentIcon);
+
+      if (canRenameHost && !nextHost) {
         hostnameError.value = '새 호스트 이름을 입력해주세요.';
         return;
       }
+      if (!hostChanged && !iconChanged) {
+        clearPendingCustomIcon();
+        showHostnameModal.value = false;
+        return;
+      }
+
       hostnameLoading.value = true;
       hostnameError.value = '';
       try {
-        const res = await fetch('/api/system/hostname', {
-          method: 'POST',
-          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ hostname: nextHost })
-        });
-        if (res.status === 401) {
-          showHostnameModal.value = false;
-          clearAdminSession();
-          promptAdminUnlock({ type: 'hostname' }, '세션이 만료되었습니다. 다시 인증해주세요.');
-          return;
+        if (customUploadPending) {
+          const form = new FormData();
+          form.append('file', pendingCustomIconBlob, 'custom_icon.png');
+          const uploadRes = await fetch('/api/system/icon/upload', {
+            method: 'POST',
+            headers: getAdminHeaders(),
+            body: form
+          });
+          if (uploadRes.status === 401) {
+            showHostnameModal.value = false;
+            clearAdminSession();
+            promptAdminUnlock({ type: 'hostname' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+            return;
+          }
+          const uploadData = await uploadRes.json().catch(() => ({}));
+          if (!uploadRes.ok) {
+            hostnameError.value = uploadData.detail || '커스텀 아이콘 업로드에 실패했습니다.';
+            return;
+          }
+          system.value.app_icon = uploadData.app_icon || 'custom';
+          system.value.app_icon_version = uploadData.app_icon_version || `${Date.now()}`;
+          applyFavicon(system.value.app_icon, system.value.app_icon_version);
+          clearPendingCustomIcon();
+        } else if (iconChanged) {
+          const iconRes = await fetch('/api/system/icon', {
+            method: 'POST',
+            headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ icon: nextIcon })
+          });
+          if (iconRes.status === 401) {
+            showHostnameModal.value = false;
+            clearAdminSession();
+            promptAdminUnlock({ type: 'hostname' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+            return;
+          }
+          const iconData = await iconRes.json().catch(() => ({}));
+          if (!iconRes.ok) {
+            hostnameError.value = iconData.detail || '아이콘 변경에 실패했습니다.';
+            return;
+          }
+          system.value.app_icon = iconData.app_icon || nextIcon;
+          system.value.app_icon_version = iconData.app_icon_version || `${Date.now()}`;
+          applyFavicon(system.value.app_icon, system.value.app_icon_version);
+          refreshIcons();
         }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          hostnameError.value = data.detail || '호스트 이름 변경에 실패했습니다.';
-          return;
+
+        if (hostChanged) {
+          const res = await fetch('/api/system/hostname', {
+            method: 'POST',
+            headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ hostname: nextHost })
+          });
+          if (res.status === 401) {
+            showHostnameModal.value = false;
+            clearAdminSession();
+            promptAdminUnlock({ type: 'hostname' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+            return;
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            hostnameError.value = data.detail || '호스트 이름 변경에 실패했습니다.';
+            return;
+          }
+          system.value.hostname = data.hostname || nextHost;
         }
-        system.value.hostname = data.hostname || nextHost;
+
         showHostnameModal.value = false;
         await fetchSystemInfo();
         refreshIcons();
@@ -1322,6 +1563,201 @@ createApp({
         hostnameError.value = '요청 중 오류가 발생했습니다: ' + err.message;
       } finally {
         hostnameLoading.value = false;
+      }
+    };
+
+    const fetchWifiNetworks = async (rescan = false) => {
+      if (!adminAuthenticated.value || !system.value.wifi_enabled || !system.value.wifi_manageable) return;
+      wifiScanLoading.value = true;
+      if (rescan) wifiError.value = '';
+      try {
+        const res = await fetch(`/api/system/wifi/networks?rescan=${rescan ? '1' : '0'}`, {
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          wifiError.value = data.detail || 'Wi-Fi 목록 조회에 실패했습니다.';
+          return;
+        }
+        wifiNetworks.value = Array.isArray(data.networks) ? data.networks : [];
+        if (typeof data.active_ssid === 'string') {
+          system.value.wifi_ssid = data.active_ssid;
+          system.value.wifi_signal = data.active_signal || 0;
+        }
+        refreshIcons();
+      } catch (err) {
+        wifiError.value = 'Wi-Fi 목록 조회 오류: ' + err.message;
+      } finally {
+        wifiScanLoading.value = false;
+      }
+    };
+
+    const scanWifiNetworks = (rescan = true) => fetchWifiNetworks(rescan);
+
+    const openWifiConnectPrompt = (ssid) => {
+      selectedWifiSsid.value = ssid;
+      wifiPasswordInput.value = '';
+      wifiError.value = '';
+      nextTick(() => {
+        const el = document.getElementById('wifi-connect-password-input');
+        if (el) el.focus();
+      });
+    };
+
+    const cancelWifiConnectPrompt = () => {
+      selectedWifiSsid.value = '';
+      wifiPasswordInput.value = '';
+    };
+
+    const connectWifi = async (ssid, password, hidden = false) => {
+      const targetSsid = (ssid || '').trim();
+      if (!targetSsid || wifiConnectLoading.value) return;
+      wifiConnectLoading.value = true;
+      wifiError.value = '';
+      try {
+        const res = await fetch('/api/system/wifi/connect', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            ssid: targetSsid,
+            password: password || '',
+            hidden: !!hidden
+          })
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          wifiError.value = data.detail || 'Wi-Fi 연결에 실패했습니다.';
+          return;
+        }
+        selectedWifiSsid.value = '';
+        wifiPasswordInput.value = '';
+        showHiddenWifiForm.value = false;
+        hiddenWifiSsid.value = '';
+        hiddenWifiPassword.value = '';
+        await fetchSystemInfo();
+        await fetchWifiNetworks(false);
+        refreshIcons();
+      } catch (err) {
+        wifiError.value = 'Wi-Fi 연결 요청 실패: ' + err.message;
+      } finally {
+        wifiConnectLoading.value = false;
+      }
+    };
+
+    const disconnectWifi = async () => {
+      if (wifiConnectLoading.value) return;
+      const ifaces = Object.keys(system.value.ip_addresses || {});
+      const hasWired = ifaces.some((name) => !/^(wl|docker|br-|veth|tailscale|wg|lo)/i.test(name));
+      if (!hasWired && !confirm('⚠️ 유선 랜 IP가 감지되지 않았습니다.\nWi-Fi 연결을 해제하면 대시보드 접속이 끊어질 수 있습니다. 계속하시겠습니까?')) {
+        return;
+      }
+      wifiConnectLoading.value = true;
+      wifiError.value = '';
+      try {
+        const res = await fetch('/api/system/wifi/disconnect', {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          wifiError.value = data.detail || 'Wi-Fi 연결 해제에 실패했습니다.';
+          return;
+        }
+        await fetchSystemInfo();
+        await fetchWifiNetworks(false);
+        refreshIcons();
+      } catch (err) {
+        wifiError.value = 'Wi-Fi 연결 해제 실패: ' + err.message;
+      } finally {
+        wifiConnectLoading.value = false;
+      }
+    };
+
+    const forgetWifi = async (ssid) => {
+      if (!ssid || wifiConnectLoading.value) return;
+      if (!confirm(`저장된 Wi-Fi 네트워크 '${ssid}'을(를) 삭제하시겠습니까?`)) return;
+      wifiConnectLoading.value = true;
+      wifiError.value = '';
+      try {
+        const res = await fetch('/api/system/wifi/forget', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ ssid })
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          wifiError.value = data.detail || '저장된 Wi-Fi 삭제에 실패했습니다.';
+          return;
+        }
+        await fetchSystemInfo();
+        await fetchWifiNetworks(false);
+        refreshIcons();
+      } catch (err) {
+        wifiError.value = '저장된 Wi-Fi 삭제 실패: ' + err.message;
+      } finally {
+        wifiConnectLoading.value = false;
+      }
+    };
+
+    const toggleWifi = async (target) => {
+      if (wifiLoading.value) return;
+      if (!target) {
+        const ifaces = Object.keys(system.value.ip_addresses || {});
+        const hasWired = ifaces.some((name) => !/^(wl|docker|br-|veth|tailscale|wg|lo)/i.test(name));
+        const confirmMsg = hasWired
+          ? 'Wi-Fi를 끄시겠습니까? 유선 네트워크 연결은 유지됩니다.'
+          : '⚠️ 유선 랜 IP가 감지되지 않았습니다.\nWi-Fi로만 접속 중인 경우 Wi-Fi를 끄면 대시보드 연결이 즉시 끊어집니다.\n정말 Wi-Fi를 끄시겠습니까?';
+        if (!confirm(confirmMsg)) return;
+      }
+      wifiLoading.value = true;
+      wifiError.value = '';
+      try {
+        const res = await fetch('/api/system/wifi', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ enabled: !!target })
+        });
+        if (res.status === 401) {
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'services' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.detail || 'Wi-Fi 상태 변경에 실패했습니다.');
+          return;
+        }
+        system.value.wifi_enabled = !!data.wifi_enabled;
+        await fetchSystemInfo();
+        if (system.value.wifi_enabled && system.value.wifi_manageable) {
+          await fetchWifiNetworks(false);
+        } else {
+          wifiNetworks.value = [];
+        }
+        refreshIcons();
+      } catch (err) {
+        alert('Wi-Fi 상태 변경 요청 실패: ' + err.message);
+      } finally {
+        wifiLoading.value = false;
       }
     };
 
@@ -2214,6 +2650,9 @@ createApp({
         if (adminAuthenticated.value && system.value.mcp_auth_enabled) {
           fetchMcpToken();
         }
+        if (adminAuthenticated.value && system.value.wifi_enabled && system.value.wifi_manageable) {
+          fetchWifiNetworks(false);
+        }
       }
       refreshIcons();
       nextTick(updateNavScrollable);
@@ -2291,7 +2730,7 @@ createApp({
       // 블루투스/로컬 탭 활성 중 3초 주기 장치 목록 자동 동기화
       setInterval(() => {
         if (document.visibilityState === 'hidden') return;
-        if (activeTab.value === 'bluetooth' && !isScanning.value && !isPairingMac.value) {
+        if (activeTab.value === 'bluetooth' && bluetooth.value.available !== false && !isScanning.value && !isPairingMac.value) {
           fetchBluetoothStatus();
         } else if (activeTab.value === 'local') {
           fetchLocalDevices();
@@ -2338,6 +2777,7 @@ createApp({
       adminPassChangeError,
       adminPassChangeSuccess,
       selectTab,
+      isTabDisabled,
       openPowerMenu,
       closeAdminLoginModal,
       submitAdminLogin,
@@ -2369,8 +2809,32 @@ createApp({
       submitSshToggle,
       showHostnameModal,
       hostnameInput,
+      hostnameIconInput,
+      appIconPresets,
+      customIconUrl,
+      modalIconPreviewUrl,
+      selectPresetIcon,
+      triggerCustomIconPicker,
+      onCustomIconFileChange,
       hostnameLoading,
       hostnameError,
+      wifiLoading,
+      wifiNetworks,
+      wifiScanLoading,
+      wifiConnectLoading,
+      wifiError,
+      selectedWifiSsid,
+      wifiPasswordInput,
+      showHiddenWifiForm,
+      hiddenWifiSsid,
+      hiddenWifiPassword,
+      scanWifiNetworks,
+      openWifiConnectPrompt,
+      cancelWifiConnectPrompt,
+      connectWifi,
+      disconnectWifi,
+      forgetWifi,
+      toggleWifi,
       openHostnameModal,
       closeHostnameModal,
       submitHostnameChange,

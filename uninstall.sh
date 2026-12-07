@@ -109,6 +109,7 @@ SYS_PATHS=(
     "/etc/default/music-dashboard-usb"
     "/usr/local/sbin/music-dashboard-set-hostname"
     "/usr/local/sbin/music-dashboard-usb-mount"
+    "/usr/local/sbin/music-dashboard-wifi"
 )
 NEED_SYS_CLEANUP=0
 for p in "${SYS_PATHS[@]}"; do

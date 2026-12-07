@@ -133,8 +133,31 @@ func buildApp(cfg config.Config, logger *slog.Logger, embedded fs.FS) appContain
 		if serveFSFile(w, activeFS, "favicon.ico", "image/x-icon", nil) {
 			return
 		}
-		if serveFSFile(w, activeFS, "favicon.svg", "image/svg+xml", nil) {
-			return
+		if activeFS != nil {
+			if _, err := fs.Stat(activeFS, "favicon.svg"); err == nil {
+				if pngBytes, ok := sysMgr.CustomIconPNG(); ok {
+					w.Header().Set("Content-Type", "image/png")
+					w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+					w.Header().Set("Pragma", "no-cache")
+					w.Header().Set("Expires", "0")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(pngBytes)
+					return
+				}
+				if sysMgr.CurrentAppIcon() != system.DefaultAppIcon {
+					svg := sysMgr.FaviconSVG("")
+					w.Header().Set("Content-Type", "image/svg+xml")
+					w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+					w.Header().Set("Pragma", "no-cache")
+					w.Header().Set("Expires", "0")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(svg))
+					return
+				}
+				if serveFSFile(w, activeFS, "favicon.svg", "image/svg+xml", noCacheHeaders) {
+					return
+				}
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

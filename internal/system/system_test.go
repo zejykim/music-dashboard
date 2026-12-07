@@ -2,10 +2,19 @@ package system
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"music-dashboard/internal/config"
@@ -56,8 +65,17 @@ func TestSystemInfoAndLicenses(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
+	if info.AppPort != 8000 {
+		t.Fatalf("expected app_port 8000, got %d", info.AppPort)
+	}
 	if info.AppVersion != config.AppVersion {
 		t.Fatalf("expected app_version %s, got %s", config.AppVersion, info.AppVersion)
+	}
+	if info.AppVersion != "2.1.0" {
+		t.Fatalf("expected app_version 2.1.0, got %s", info.AppVersion)
+	}
+	if info.AppIcon != DefaultAppIcon {
+		t.Fatalf("expected default app_icon %q, got %q", DefaultAppIcon, info.AppIcon)
 	}
 	if info.ServerMode != config.ModeDedicated || !info.Capabilities.PowerControl {
 		t.Fatalf("unexpected server_mode/capabilities: %s %+v", info.ServerMode, info.Capabilities)
@@ -195,4 +213,481 @@ func TestHostnameAndSSHInDedicatedVsSharedMode(t *testing.T) {
 			t.Fatalf("expected 403 in shared mode for %s, got %d (%s)", tc.path, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+type fakeSysRunner struct {
+	mu      sync.Mutex
+	calls   []string
+	handler func(cmd string) platform.CmdResult
+}
+
+func (f *fakeSysRunner) Run(_ context.Context, args []string, _ platform.CmdOptions) platform.CmdResult {
+	cmd := strings.Join(args, " ")
+	f.mu.Lock()
+	f.calls = append(f.calls, cmd)
+	f.mu.Unlock()
+	if f.handler != nil {
+		return f.handler(cmd)
+	}
+	return platform.CmdResult{Code: 0}
+}
+
+func (f *fakeSysRunner) RunShell(context.Context, string, platform.CmdOptions) platform.CmdResult {
+	return platform.CmdResult{}
+}
+
+func (f *fakeSysRunner) Stream(context.Context, string, platform.CmdOptions, func(string) error) (int, error) {
+	return 0, nil
+}
+
+func (f *fakeSysRunner) hasCall(cmd string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c == cmd {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAppIconAndFavicon(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     true,
+		Mode:         config.ModeDedicated,
+		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{
+		ConfigDir:           dir,
+		DisableFailureDelay: true,
+		Logger:              logger,
+	})
+	mgr := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	// Default favicon
+	recFav := httptest.NewRecorder()
+	mux.ServeHTTP(recFav, httptest.NewRequest(http.MethodGet, "/api/system/favicon.svg", nil))
+	if recFav.Code != http.StatusOK || !strings.Contains(recFav.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("unexpected favicon response: code=%d ct=%q", recFav.Code, recFav.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(recFav.Body.String(), "<svg") {
+		t.Fatalf("expected SVG body, got %q", recFav.Body.String())
+	}
+
+	// Unauthenticated POST /api/system/icon -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"headphones"}`)))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recUnauth.Code)
+	}
+
+	tok, err := auth.CreateSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid icon -> 400
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"not-an-icon"}`))
+	reqBad.Header.Set("X-Admin-Token", tok)
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid icon, got %d", recBad.Code)
+	}
+
+	// Valid icon -> 200 and persisted
+	reqOk := httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"headphones"}`))
+	reqOk.Header.Set("X-Admin-Token", tok)
+	recOk := httptest.NewRecorder()
+	mux.ServeHTTP(recOk, reqOk)
+	if recOk.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid icon, got %d (%s)", recOk.Code, recOk.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, uiSettingsFilename)); err != nil {
+		t.Fatalf("expected ui_settings.json to exist: %v", err)
+	}
+
+	// Reload from disk in a fresh Manager
+	mgrReloaded := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	if got := mgrReloaded.CurrentAppIcon(); got != "headphones" {
+		t.Fatalf("expected persisted app_icon headphones, got %q", got)
+	}
+
+	// Allowed in shared mode as well
+	muxShared, authShared := newTestSystemMux(t, config.ModeShared)
+	tokShared, _ := authShared.CreateSession()
+	reqShared := httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"radio"}`))
+	reqShared.Header.Set("X-Admin-Token", tokShared)
+	recShared := httptest.NewRecorder()
+	muxShared.ServeHTTP(recShared, reqShared)
+	if recShared.Code != http.StatusOK {
+		t.Fatalf("expected 200 for icon change in shared mode, got %d (%s)", recShared.Code, recShared.Body.String())
+	}
+}
+
+func TestWifiControlMockSharedAndLinux(t *testing.T) {
+	// Mock mode
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     true,
+		Mode:         config.ModeDedicated,
+		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{ConfigDir: dir, DisableFailureDelay: true, Logger: logger})
+	mgr := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	// Unauth -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodPost, "/api/system/wifi", strings.NewReader(`{"enabled":false}`)))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recUnauth.Code)
+	}
+
+	tok, _ := auth.CreateSession()
+	reqOff := httptest.NewRequest(http.MethodPost, "/api/system/wifi", strings.NewReader(`{"enabled":false}`))
+	reqOff.Header.Set("X-Admin-Token", tok)
+	recOff := httptest.NewRecorder()
+	mux.ServeHTTP(recOff, reqOff)
+	if recOff.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", recOff.Code, recOff.Body.String())
+	}
+	var offBody map[string]any
+	_ = json.NewDecoder(recOff.Body).Decode(&offBody)
+	if offBody["wifi_enabled"] != false {
+		t.Fatalf("expected wifi_enabled=false, got %+v", offBody)
+	}
+
+	// Unavailable hardware -> 400
+	mgr.mu.Lock()
+	mgr.mockWifiAvailable = false
+	mgr.mu.Unlock()
+	reqNoHW := httptest.NewRequest(http.MethodPost, "/api/system/wifi", strings.NewReader(`{"enabled":true}`))
+	reqNoHW.Header.Set("X-Admin-Token", tok)
+	recNoHW := httptest.NewRecorder()
+	mux.ServeHTTP(recNoHW, reqNoHW)
+	if recNoHW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when wifi unavailable, got %d", recNoHW.Code)
+	}
+
+	// Shared mode -> 403
+	muxShared, authShared := newTestSystemMux(t, config.ModeShared)
+	tokShared, _ := authShared.CreateSession()
+	reqShared := httptest.NewRequest(http.MethodPost, "/api/system/wifi", strings.NewReader(`{"enabled":false}`))
+	reqShared.Header.Set("X-Admin-Token", tokShared)
+	recShared := httptest.NewRecorder()
+	muxShared.ServeHTTP(recShared, reqShared)
+	if recShared.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in shared mode, got %d", recShared.Code)
+	}
+
+	// Linux nmcli path
+	wifiState := "enabled"
+	runner := &fakeSysRunner{
+		handler: func(cmd string) platform.CmdResult {
+			switch cmd {
+			case "nmcli radio wifi":
+				return platform.CmdResult{Code: 0, Stdout: wifiState + "\n"}
+			case "sudo -n nmcli radio wifi off":
+				wifiState = "disabled"
+				return platform.CmdResult{Code: 0}
+			default:
+				return platform.CmdResult{Code: 1}
+			}
+		},
+	}
+	cfgLinux := cfg
+	cfgLinux.MockMode = false
+	mgrLinux := NewManager(cfgLinux, auth, runner, fakeMCPProvider{}, "# lic", logger)
+	mgrLinux.hasCmd = func(name string) bool { return name == "nmcli" }
+	mgrLinux.hasWifiHardware = func() bool { return true }
+	muxLinux := http.NewServeMux()
+	mgrLinux.RegisterRoutes(muxLinux)
+
+	reqLinuxOff := httptest.NewRequest(http.MethodPost, "/api/system/wifi", strings.NewReader(`{"enabled":false}`))
+	reqLinuxOff.Header.Set("X-Admin-Token", tok)
+	recLinuxOff := httptest.NewRecorder()
+	muxLinux.ServeHTTP(recLinuxOff, reqLinuxOff)
+	if recLinuxOff.Code != http.StatusOK {
+		t.Fatalf("expected 200 on linux nmcli off, got %d (%s)", recLinuxOff.Code, recLinuxOff.Body.String())
+	}
+	if !runner.hasCall("sudo -n nmcli radio wifi off") {
+		t.Fatal("expected sudo -n nmcli radio wifi off call")
+	}
+}
+
+func makeTestPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: 147, G: 51, B: 234, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeMultipartFileReq(t *testing.T, path, fieldName, fileName string, payload []byte, token string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile(fieldName, fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if token != "" {
+		req.Header.Set("X-Admin-Token", token)
+	}
+	return req
+}
+
+func TestCustomIconUploadAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     true,
+		Mode:         config.ModeDedicated,
+		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{ConfigDir: dir, DisableFailureDelay: true, Logger: logger})
+	mgr := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	pngData := makeTestPNG(t)
+
+	// Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, makeMultipartFileReq(t, "/api/system/icon/upload", "file", "icon.png", pngData, ""))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recUnauth.Code)
+	}
+
+	tok, _ := auth.CreateSession()
+
+	// Invalid non-PNG -> 400
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, makeMultipartFileReq(t, "/api/system/icon/upload", "file", "bad.png", []byte("not-a-png"), tok))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-PNG, got %d", recBad.Code)
+	}
+
+	// Valid PNG -> 200
+	recOk := httptest.NewRecorder()
+	mux.ServeHTTP(recOk, makeMultipartFileReq(t, "/api/system/icon/upload", "file", "icon.png", pngData, tok))
+	if recOk.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", recOk.Code, recOk.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, customIconFilename)); err != nil {
+		t.Fatalf("expected custom_icon.png on disk: %v", err)
+	}
+
+	// Serve custom.png & /api/system/favicon as image/png, while /api/system/favicon.svg stays SVG
+	recPNG := httptest.NewRecorder()
+	mux.ServeHTTP(recPNG, httptest.NewRequest(http.MethodGet, "/api/system/icon/custom.png", nil))
+	if recPNG.Code != http.StatusOK || recPNG.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("unexpected custom.png: code=%d ct=%q", recPNG.Code, recPNG.Header().Get("Content-Type"))
+	}
+
+	recFav := httptest.NewRecorder()
+	mux.ServeHTTP(recFav, httptest.NewRequest(http.MethodGet, "/api/system/favicon", nil))
+	if recFav.Code != http.StatusOK || recFav.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("unexpected /api/system/favicon: code=%d ct=%q", recFav.Code, recFav.Header().Get("Content-Type"))
+	}
+
+	recSVG := httptest.NewRecorder()
+	mux.ServeHTTP(recSVG, httptest.NewRequest(http.MethodGet, "/api/system/favicon.svg", nil))
+	if recSVG.Code != http.StatusOK || !strings.Contains(recSVG.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("unexpected /api/system/favicon.svg: code=%d ct=%q", recSVG.Code, recSVG.Header().Get("Content-Type"))
+	}
+
+	// Reloaded manager keeps custom icon
+	mgrReloaded := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	if mgrReloaded.CurrentAppIcon() != CustomAppIcon {
+		t.Fatalf("expected persisted custom icon, got %q", mgrReloaded.CurrentAppIcon())
+	}
+
+	// Switching back to preset removes custom_icon.png
+	reqPreset := httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"star"}`))
+	reqPreset.Header.Set("X-Admin-Token", tok)
+	recPreset := httptest.NewRecorder()
+	mux.ServeHTTP(recPreset, reqPreset)
+	if recPreset.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to preset, got %d", recPreset.Code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, customIconFilename)); !os.IsNotExist(err) {
+		t.Fatalf("expected custom_icon.png to be removed, err=%v", err)
+	}
+
+	// Allowed in shared mode
+	muxShared, authShared := newTestSystemMux(t, config.ModeShared)
+	tokShared, _ := authShared.CreateSession()
+	recShared := httptest.NewRecorder()
+	muxShared.ServeHTTP(recShared, makeMultipartFileReq(t, "/api/system/icon/upload", "file", "icon.png", pngData, tokShared))
+	if recShared.Code != http.StatusOK {
+		t.Fatalf("expected 200 in shared mode, got %d (%s)", recShared.Code, recShared.Body.String())
+	}
+}
+
+func TestWifiNetworksConnectHiddenDisconnectForget(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     true,
+		Mode:         config.ModeDedicated,
+		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{ConfigDir: dir, DisableFailureDelay: true, Logger: logger})
+	mgr := NewManager(cfg, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	tok, _ := auth.CreateSession()
+
+	// List mock networks
+	reqList := httptest.NewRequest(http.MethodGet, "/api/system/wifi/networks?rescan=1", nil)
+	reqList.Header.Set("X-Admin-Token", tok)
+	recList := httptest.NewRecorder()
+	mux.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", recList.Code)
+	}
+	var listResp WifiNetworksResponse
+	_ = json.NewDecoder(recList.Body).Decode(&listResp)
+	if len(listResp.Networks) != 3 || listResp.ActiveSSID != "MusicBox-5G" {
+		t.Fatalf("unexpected mock wifi networks: %+v", listResp)
+	}
+
+	// Connect hidden SSID
+	reqHidden := httptest.NewRequest(http.MethodPost, "/api/system/wifi/connect", strings.NewReader(`{"ssid":"HiddenLab","password":"secret","hidden":true}`))
+	reqHidden.Header.Set("X-Admin-Token", tok)
+	recHidden := httptest.NewRecorder()
+	mux.ServeHTTP(recHidden, reqHidden)
+	if recHidden.Code != http.StatusOK {
+		t.Fatalf("expected 200 on hidden connect, got %d (%s)", recHidden.Code, recHidden.Body.String())
+	}
+
+	// Disconnect
+	reqDisc := httptest.NewRequest(http.MethodPost, "/api/system/wifi/disconnect", nil)
+	reqDisc.Header.Set("X-Admin-Token", tok)
+	recDisc := httptest.NewRecorder()
+	mux.ServeHTTP(recDisc, reqDisc)
+	if recDisc.Code != http.StatusOK {
+		t.Fatalf("expected 200 on disconnect, got %d", recDisc.Code)
+	}
+
+	// Forget
+	reqForget := httptest.NewRequest(http.MethodPost, "/api/system/wifi/forget", strings.NewReader(`{"ssid":"HiddenLab"}`))
+	reqForget.Header.Set("X-Admin-Token", tok)
+	recForget := httptest.NewRecorder()
+	mux.ServeHTTP(recForget, reqForget)
+	if recForget.Code != http.StatusOK {
+		t.Fatalf("expected 200 on forget, got %d", recForget.Code)
+	}
+
+	// Linux helper + escaped colon parsing
+	helperFile := filepath.Join(dir, "music-dashboard-wifi")
+	if err := os.WriteFile(helperFile, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lastStdin string
+	linuxRunner := &fakeSysRunner{
+		handler: func(cmd string) platform.CmdResult {
+			switch {
+			case cmd == "nmcli radio wifi":
+				return platform.CmdResult{Code: 0, Stdout: "enabled\n"}
+			case cmd == "nmcli -t -f IN-USE,SSID,SIGNAL device wifi list --rescan no":
+				return platform.CmdResult{Code: 0, Stdout: "*:My\\:WiFi:77\n"}
+			case cmd == "nmcli -t -f UUID,TYPE connection show":
+				return platform.CmdResult{Code: 0, Stdout: "uuid-1:802-11-wireless\n"}
+			case cmd == "nmcli -g 802-11-wireless.ssid connection show uuid uuid-1":
+				return platform.CmdResult{Code: 0, Stdout: "My:WiFi\n"}
+			case cmd == "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list --rescan no":
+				return platform.CmdResult{Code: 0, Stdout: "*:My\\:WiFi:77:WPA2\n :GuestNet:45:WPA2\n"}
+			default:
+				return platform.CmdResult{Code: 0}
+			}
+		},
+	}
+	// Wrap runner to capture stdin on connect/forget
+	stdinCapture := &stdinCapturingRunner{inner: linuxRunner, onInput: func(in string) { lastStdin = in }}
+	cfgLinux := cfg
+	cfgLinux.MockMode = false
+	mgrLinux := NewManager(cfgLinux, auth, stdinCapture, fakeMCPProvider{}, "# lic", logger)
+	mgrLinux.hasCmd = func(name string) bool { return name == "nmcli" }
+	mgrLinux.hasWifiHardware = func() bool { return true }
+	mgrLinux.wifiHelperPath = helperFile
+	muxLinux := http.NewServeMux()
+	mgrLinux.RegisterRoutes(muxLinux)
+
+	reqLinuxList := httptest.NewRequest(http.MethodGet, "/api/system/wifi/networks?rescan=1", nil)
+	reqLinuxList.Header.Set("X-Admin-Token", tok)
+	recLinuxList := httptest.NewRecorder()
+	muxLinux.ServeHTTP(recLinuxList, reqLinuxList)
+	if recLinuxList.Code != http.StatusOK {
+		t.Fatalf("expected 200 on linux wifi list, got %d (%s)", recLinuxList.Code, recLinuxList.Body.String())
+	}
+	var linuxList WifiNetworksResponse
+	_ = json.NewDecoder(recLinuxList.Body).Decode(&linuxList)
+	if linuxList.ActiveSSID != "My:WiFi" || len(linuxList.Networks) != 2 || !linuxList.Networks[0].Saved {
+		t.Fatalf("unexpected parsed linux wifi list: %+v", linuxList)
+	}
+
+	reqLinuxConn := httptest.NewRequest(http.MethodPost, "/api/system/wifi/connect", strings.NewReader(`{"ssid":"HiddenLab","password":"pw123","hidden":true}`))
+	reqLinuxConn.Header.Set("X-Admin-Token", tok)
+	recLinuxConn := httptest.NewRecorder()
+	muxLinux.ServeHTTP(recLinuxConn, reqLinuxConn)
+	if recLinuxConn.Code != http.StatusOK {
+		t.Fatalf("expected 200 on linux connect, got %d (%s)", recLinuxConn.Code, recLinuxConn.Body.String())
+	}
+	expectedStdin := base64.StdEncoding.EncodeToString([]byte("HiddenLab")) + "\n" + base64.StdEncoding.EncodeToString([]byte("pw123")) + "\nyes\n"
+	if lastStdin != expectedStdin {
+		t.Fatalf("unexpected stdin payload: got %q, want %q", lastStdin, expectedStdin)
+	}
+}
+
+type stdinCapturingRunner struct {
+	inner   platform.CmdRunner
+	onInput func(string)
+}
+
+func (s *stdinCapturingRunner) Run(ctx context.Context, args []string, opts platform.CmdOptions) platform.CmdResult {
+	if len(opts.Input) > 0 && s.onInput != nil {
+		s.onInput(string(opts.Input))
+	}
+	return s.inner.Run(ctx, args, opts)
+}
+
+func (s *stdinCapturingRunner) RunShell(ctx context.Context, cmd string, opts platform.CmdOptions) platform.CmdResult {
+	return s.inner.RunShell(ctx, cmd, opts)
+}
+
+func (s *stdinCapturingRunner) Stream(ctx context.Context, cmd string, opts platform.CmdOptions, cb func(string) error) (int, error) {
+	return s.inner.Stream(ctx, cmd, opts, cb)
 }

@@ -360,4 +360,8 @@ html.light-mode .terminal-scroll::-webkit-scrollbar-thumb {
   background-color: #cbd5e1;
 }
 
+html.light-mode nav button:disabled {
+  opacity: 0.45 !important;
+}
+
 

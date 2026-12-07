@@ -5,7 +5,7 @@
 - **백엔드**: Go 1.24+ 표준 라이브러리 중심 (`net/http` `ServeMux` 메서드·경로 패턴, `os/exec`, `encoding/json`, `crypto/pbkdf2`, `log/slog`, `embed`). 외부 웹 프레임워크(Gin, Echo 등)는 사용하지 않으며, 직접 의존 모듈은 3개(`github.com/google/uuid v1.6.0`, `github.com/gorilla/websocket v1.5.3`, `github.com/shirou/gopsutil/v4 v4.25.1`)로 최소화.
 - **정적 빌드 타겟**: 항상 `CGO_ENABLED=0`으로 완전 정적 바이너리(`linux/amd64`, `linux/arm64`)를 빌드.
 - **프론트엔드**: 단일 HTML([static/index.html](static/index.html)) 기반 Vue 3 CDN + Tailwind CSS CDN + Lucide Icons CDN + [static/js/app.js](static/js/app.js) + [static/css/style.css](static/css/style.css) (별도 Node/번들러 빌드 없음, 바이너리 실행 시 외부 `static/` 우선 로드 후 [assets.go](assets.go) `//go:embed static` 폴백).
-- **시스템 연동 대상**: PipeWire / WirePlumber (`pactl`, `wpctl`, `pw-record`, `pw-link`), `mpv`(JSON IPC 소켓), `yt-dlp`(~/.local/bin/yt-dlp standalone/zipapp), `bluetoothctl` / `bluealsa-cli` / `l2ping` / `hcitool`, `systemd`(`systemctl`), `apt` / `apt-get`, `nginx`.
+- **시스템 연동 대상**: PipeWire / WirePlumber (`pactl`, `wpctl`, `pw-record`, `pw-link`), `mpv`(JSON IPC 소켓), `yt-dlp`(~/.local/bin/yt-dlp standalone/zipapp), `bluetoothctl` / `bluealsa-cli` / `l2ping` / `hcitool`, `nmcli` / `rfkill`, `systemd`(`systemctl`), `apt` / `apt-get`, `nginx`.
 
 ## 2. 구조 및 핵심 진입점
 ```text
@@ -18,12 +18,12 @@ music-dashboard/
 │   ├── main_test.go
 │   └── contract_test.go               # dedicated/shared 블랙박스 HTTP·WS·MCP 계약 테스트
 ├── internal/
-│   ├── config/                        # AppVersion("2.0.1"), ServerMode(dedicated/shared), Capabilities 6종 우선순위 로드, MockMode, slog stderr 로거
+│   ├── config/                        # AppVersion("2.1.0"), ServerMode(dedicated/shared), Capabilities 6종 우선순위 로드, MockMode, slog stderr 로거
 │   ├── platform/                      # CmdRunner(run_cmd/stream), fsatomic(0600 임시파일→os.Rename), auth(PBKDF2·30분 슬라이딩·5회 429), mpv JSON IPC, httpjson(AppError·RequireAdmin·RequireCap)
-│   ├── system/                        # 시스템 리소스(gopsutil/v4), server_mode/capabilities, embedded/disk 라이선스, 관리자 인증, SSH sudo, 호스트명 헬퍼, 전원 관리
+│   ├── system/                        # 시스템 리소스(gopsutil/v4), server_mode/capabilities, embedded/disk 라이선스, 관리자 인증, SSH sudo, 호스트명 헬퍼, 전원 관리, icon.go(프리셋·커스텀 PNG 파비콘), wifi.go(nmcli/rfkill 상태·스캔·접속·숨겨진 SSID), app_port
 │   ├── services/                      # MANAGED_SERVICES(optional 4개 포함) 병렬 systemctl show, shared 모드 system 스코프 403 차단, LineInHook
 │   ├── updates/                       # 영문·한글 apt upgradable 및 apt-get -s upgrade 보류 패키지 파싱, TryLock 409, WS /api/updates/ws/run(clean 자동 포함)
-│   ├── bluetooth/                     # 전원 자동 복구, 120s Discoverable/Pairable, BlueALSA→PipeWire pactl 폴백, BlueZ 5.82 devices Paired, zombie ACL 정리
+│   ├── bluetooth/                     # 어댑터 유무(available) 판별, 전원 자동 복구, 120s Discoverable/Pairable, BlueALSA→PipeWire pactl 폴백, BlueZ 5.82 devices Paired, zombie ACL 정리
 │   ├── radio/                         # 16개 국내 채널(KBS/MBC/SBS 동적 토큰 + 고정 HLS) 및 mpv-radio.sock
 │   ├── youtube/                       # TryLock 429, yt-dlp 탐색/single-flight 버전 쿨다운/추출/yt-dlp -U 재시도, youtube_history.json(최대 30+즐겨찾기), mpv-youtube.sock
 │   ├── local/                         # lsblk USB 탐색, mount_linux.go/mount_other.go, EvalSymlinks 경로 탈출 403, 자연정렬 재귀(최대 2,000곡), shared 마운트 차단, mpv-local.sock
@@ -32,7 +32,7 @@ music-dashboard/
 ├── tests/contract/test_contract.py    # Python 3 stdlib 기반 라이브 서버 블랙박스 계약 테스트
 ├── static/                            # Vue 3 SPA UI (shared 모드 공용 배지 및 capabilities 가드 포함)
 ├── nginx/                             # 단독(music-dashboard.conf) + 공용 스니펫 2종(music-dashboard-shared-subdomain.conf, music-dashboard-shared-snippet.conf)
-├── scripts/                           # 호스트명(music-dashboard-set-hostname), USB 마운트(music-dashboard-usb-mount) 루트 헬퍼
+├── scripts/                           # 호스트명(music-dashboard-set-hostname), USB 마운트(music-dashboard-usb-mount), Wi-Fi(music-dashboard-wifi) 루트 헬퍼
 ├── install.sh                         # --mode dedicated|shared, server_mode.json, Go 바이너리, yt-dlp(zipapp 우선+standalone 폴백), 모드별 sudoers/udev, user unit, Nginx 연동
 ├── uninstall.sh                       # dedicated/shared 공용 제거 스크립트 (--yes, --purge-config, --remove-ytdlp, --keep-nginx)
 ├── setup-nginx.sh                     # 포트 80 점유 보호 및 단독/다중 서비스 공존 자동 판별 Nginx 설정 스크립트
@@ -45,6 +45,8 @@ music-dashboard/
   - `~/.config/music-dashboard/source_volumes.json`: 입력 소스별 볼륨/음소거 상태 (원자적 교체)
   - `~/.config/music-dashboard/audio_settings.json`: 자동 전환 설정(`{"auto_switch": bool}`, 기본 `True`)
   - `~/.config/music-dashboard/mcp_config.json`: MCP 설정(`enabled=false`, `port=8100`, `auth_enabled=false`, `0600`)
+  - `~/.config/music-dashboard/ui_settings.json`: 대시보드 아이콘 설정(`app_icon`, `icon_version`, `0600`)
+  - `~/.config/music-dashboard/custom_icon.png`: 커스텀 PNG 아이콘(최대 512KB, `0600`)
   - `~/.local/state/wireplumber/stream-properties`: WirePlumber 스트림 음량 영구 설정 동기화
   - `data/youtube_history.json`: 유튜브 최근 재생(최대 30개) 및 즐겨찾기
   - `/tmp/mpv-youtube.sock`, `/tmp/mpv-radio.sock`, `/tmp/mpv-local.sock`: `mpv` JSON IPC Unix 소켓
@@ -59,13 +61,13 @@ music-dashboard/
   - 모든 백그라운드 루프(`LineInAutoPauseLoop`, `AutoSwitchWatcherLoop`)와 전용 MCP `http.Server`는 루트 `context.Context` 취소에 응답해 `Shutdown`/`WaitGroup`으로 정상 종료한다.
 - **공용 서버 모드(`shared`) 정책 및 우선순위**:
   - 우선순위: 환경변수(`MUSIC_DASHBOARD_MODE`, `MUSIC_DASHBOARD_CAP_*`) > `~/.config/music-dashboard/server_mode.json` > 기본값 `dedicated`.
-  - `shared` 모드에서는 호스트 전역 제어 6종(`power_control`, `hostname_control`, `ssh_control`, `apt_updates`, `usb_mount_control`, `system_services_control`)을 `platform.RequireCap`, `updates` WS 가드, MCP `services_control` 가드에서 차단(`403` / `feature_disabled`)하고 프론트엔드에서도 배지/잠금 UI로 반영한다. 유저 스코프 서비스 및 오디오·미디어 재생은 계속 허용된다.
+  - `shared` 모드에서는 호스트 전역 제어 6종(`power_control`, `hostname_control`, `ssh_control`, `apt_updates`, `usb_mount_control`, `system_services_control`)을 `platform.RequireCap`, `updates` WS 가드, MCP `services_control` 가드에서 차단(`403` / `feature_disabled`)하고 프론트엔드에서도 배지/잠금 UI로 반영한다. Wi-Fi 변경 엔드포인트(`POST /api/system/wifi*`)도 `CapSystemServicesControl`로 차단하며, SSID·비밀번호는 `sudo` 명령행 인자가 아닌 `stdin` `base64`로 `/usr/local/sbin/music-dashboard-wifi`에 전달한다. 반면 대시보드 아이콘 변경(`POST /api/system/icon`, `POST /api/system/icon/upload`)은 호스트 전역 설정을 바꾸지 않으므로 관리자 인증 하에 `shared` 모드에서도 허용된다.
 - **버전 표기 및 Mock 모드**:
-  - [internal/config/config.go](internal/config/config.go)의 `AppVersion`을 단일 소스로 관리하며, 내부 앱/API/MCP/UI는 `v` 없이(`2.0.1`) 표기하고 GitHub 릴리스 태그만 `v` 접두사(`v2.0.1`)를 사용한다.
+  - [internal/config/config.go](internal/config/config.go)의 `AppVersion`을 단일 소스로 관리하며, 내부 앱/API/MCP/UI는 `v` 없이(`2.1.0`) 표기하고 GitHub 릴리스 태그만 `v` 접두사(`v2.1.0`)를 사용한다.
   - Windows 실행 또는 `--mock` / `MUSIC_DASHBOARD_MOCK=1` 시 실제 Linux 명령 없이 Mock 응답을 반환하며, 테스트 비밀번호는 `MUSIC_DASHBOARD_MOCK_PASSWORD` 환경변수로만 주입한다.
 - **2계층 인증, 파일 원자성 및 경로 보안**:
   - 리눅스 계정 비밀번호(`sudo -k -S true`)는 `POST /api/system/ssh`만 검증하며, 관리 탭·전원·호스트명·MCP 제어·업데이트는 `X-Admin-Token` 30분 슬라이딩 세션으로 보호한다(둘 다 IP별 5회 실패 시 5분 `429` 잠금).
-  - 민감 설정(`server_mode.json`, `admin_auth.json`, `mcp_config.json`, `source_volumes.json`, `audio_settings.json`)은 임시 파일 작성 → `0600`/`0644` 권한 설정 → `os.Rename` 원자적 교체를 지킨다.
+  - 민감 설정(`server_mode.json`, `admin_auth.json`, `mcp_config.json`, `source_volumes.json`, `audio_settings.json`, `ui_settings.json`, `custom_icon.png`)은 임시 파일 작성 → `0600`/`0644` 권한 설정 → `os.Rename` 원자적 교체를 지킨다.
   - `updates`의 `sudo apt-get` 명령 인자는 `/etc/sudoers.d/010_music_dashboard`의 `MUSIC_APT` 규칙과 정확히 일치해야 한다.
   - `local` 탐색·재생은 `filepath.EvalSymlinks` 기반 허용 루트(`/media`, `/mnt`, `/run/media`, `MUSIC_DASHBOARD_LOCAL_DIRS`) 검증으로 경로 탈출(`403`)을 차단하며, `mount_linux.go`/`mount_other.go`로 OS별 마운트 경계를 판별한다.
 - **MCP, 오디오 DSP·크로스페이드 및 프론트엔드 불변식**:

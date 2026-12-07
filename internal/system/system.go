@@ -27,7 +27,10 @@ import (
 	"music-dashboard/internal/platform"
 )
 
-const defaultHostnameHelperPath = "/usr/local/sbin/music-dashboard-set-hostname"
+const (
+	defaultHostnameHelperPath = "/usr/local/sbin/music-dashboard-set-hostname"
+	defaultWifiHelperPath     = "/usr/local/sbin/music-dashboard-wifi"
+)
 
 // HostnameRegex validates RFC-1123 single-label hostnames (1-63 lowercase alphanumerics and hyphens).
 var HostnameRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -61,7 +64,15 @@ type SystemInfo struct {
 	AdminDefaultPassword bool                `json:"admin_default_password"`
 	MDNSActive           bool                `json:"mdns_active"`
 	ServiceUser          string              `json:"service_user"`
+	AppPort              int                 `json:"app_port"`
 	AppVersion           string              `json:"app_version"`
+	AppIcon              string              `json:"app_icon"`
+	AppIconVersion       string              `json:"app_icon_version"`
+	WifiAvailable        bool                `json:"wifi_available"`
+	WifiEnabled          bool                `json:"wifi_enabled"`
+	WifiManageable       bool                `json:"wifi_manageable"`
+	WifiSSID             string              `json:"wifi_ssid"`
+	WifiSignal           int                 `json:"wifi_signal"`
 	ServerMode           config.ServerMode   `json:"server_mode"`
 	Capabilities         config.Capabilities `json:"capabilities"`
 }
@@ -92,11 +103,23 @@ type Manager struct {
 	embeddedLicenses   string
 	logger             *slog.Logger
 	hostnameHelperPath string
+	wifiHelperPath     string
+	hasCmd             func(string) bool
+	hasWifiHardware    func() bool
 
-	mu             sync.Mutex
-	mockHostname   string
-	mockSSHActive  bool
-	mockSSHEnabled bool
+	mu                 sync.Mutex
+	appIcon            string
+	appIconVersion     string
+	customIconBytes    []byte
+	mockHostname       string
+	mockSSHActive      bool
+	mockSSHEnabled     bool
+	mockWifiAvailable  bool
+	mockWifiEnabled    bool
+	mockWifiManageable bool
+	mockWifiSSID       string
+	mockWifiSignal     int
+	mockWifiNetworks   []WifiNetwork
 }
 
 // NewManager constructs a system Manager.
@@ -111,7 +134,7 @@ func NewManager(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Manager{
+	mgr := &Manager{
 		cfg:                cfg,
 		auth:               auth,
 		runner:             runner,
@@ -119,9 +142,24 @@ func NewManager(
 		embeddedLicenses:   embeddedLicenses,
 		logger:             logger,
 		hostnameHelperPath: defaultHostnameHelperPath,
+		wifiHelperPath:     defaultWifiHelperPath,
+		hasCmd:             defaultHasCmd,
+		hasWifiHardware:    defaultHasWifiHardware,
 		mockSSHActive:      true,
 		mockSSHEnabled:     true,
+		mockWifiAvailable:  true,
+		mockWifiEnabled:    true,
+		mockWifiManageable: true,
+		mockWifiSSID:       "MusicBox-5G",
+		mockWifiSignal:     88,
+		mockWifiNetworks: []WifiNetwork{
+			{SSID: "MusicBox-5G", Signal: 88, Security: "WPA2 WPA3", InUse: true, Saved: true},
+			{SSID: "HomeWiFi", Signal: 72, Security: "WPA2", InUse: false, Saved: true},
+			{SSID: "Studio-Guest", Signal: 54, Security: "WPA2", InUse: false, Saved: false},
+		},
 	}
+	mgr.appIcon, mgr.appIconVersion = mgr.loadUISettings()
+	return mgr
 }
 
 // SetMCPProvider attaches an MCPStatusProvider after initialization.
@@ -137,13 +175,39 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/system/info", m.handleInfo)
 	mux.HandleFunc("GET /api/system/licenses", m.handleLicenses)
+	mux.HandleFunc("GET /api/system/favicon", m.handleFavicon)
+	mux.HandleFunc("GET /api/system/favicon.svg", m.handleFaviconSVG)
+	mux.HandleFunc("GET /api/system/icon/custom.png", m.handleCustomIconPNG)
 	mux.HandleFunc("GET /api/system/admin/status", m.handleAdminStatus)
 	mux.HandleFunc("POST /api/system/admin/login", m.handleAdminLogin)
 	mux.HandleFunc("POST /api/system/admin/logout", m.handleAdminLogout)
 	mux.Handle("POST /api/system/admin/password", requireAdmin(http.HandlerFunc(m.handleAdminPassword)))
+	mux.Handle("POST /api/system/icon", requireAdmin(http.HandlerFunc(m.handleIcon)))
+	mux.Handle("POST /api/system/icon/upload", requireAdmin(http.HandlerFunc(m.handleIconUpload)))
 
 	mux.Handle("POST /api/system/ssh",
 		platform.RequireCap(m.cfg.Capabilities, config.CapSSHControl)(http.HandlerFunc(m.handleSSH)),
+	)
+	mux.Handle("GET /api/system/wifi/networks", requireAdmin(http.HandlerFunc(m.handleWifiNetworks)))
+	mux.Handle("POST /api/system/wifi",
+		platform.RequireCap(m.cfg.Capabilities, config.CapSystemServicesControl)(
+			requireAdmin(http.HandlerFunc(m.handleWifi)),
+		),
+	)
+	mux.Handle("POST /api/system/wifi/connect",
+		platform.RequireCap(m.cfg.Capabilities, config.CapSystemServicesControl)(
+			requireAdmin(http.HandlerFunc(m.handleWifiConnect)),
+		),
+	)
+	mux.Handle("POST /api/system/wifi/disconnect",
+		platform.RequireCap(m.cfg.Capabilities, config.CapSystemServicesControl)(
+			requireAdmin(http.HandlerFunc(m.handleWifiDisconnect)),
+		),
+	)
+	mux.Handle("POST /api/system/wifi/forget",
+		platform.RequireCap(m.cfg.Capabilities, config.CapSystemServicesControl)(
+			requireAdmin(http.HandlerFunc(m.handleWifiForget)),
+		),
 	)
 	mux.Handle("POST /api/system/hostname",
 		platform.RequireCap(m.cfg.Capabilities, config.CapHostnameControl)(
@@ -254,6 +318,11 @@ func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
 	}
 
 	mcpEnabled, mcpPort, mcpAuthEnabled := m.mcpState()
+	wifiAvailable, wifiEnabled, wifiManageable, wifiSSID, wifiSignal := m.getWifiSummary(ctx)
+	appPort := m.cfg.Port
+	if appPort <= 0 {
+		appPort = 8000
+	}
 
 	return SystemInfo{
 		Hostname:             hostname,
@@ -276,7 +345,15 @@ func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
 		AdminDefaultPassword: m.auth.IsDefaultPassword(),
 		MDNSActive:           mdnsActive,
 		ServiceUser:          getServiceUser(),
+		AppPort:              appPort,
 		AppVersion:           config.AppVersion,
+		AppIcon:              m.CurrentAppIcon(),
+		AppIconVersion:       m.CurrentAppIconVersion(),
+		WifiAvailable:        wifiAvailable,
+		WifiEnabled:          wifiEnabled,
+		WifiManageable:       wifiManageable,
+		WifiSSID:             wifiSSID,
+		WifiSignal:           wifiSignal,
 		ServerMode:           m.cfg.Mode,
 		Capabilities:         m.cfg.Capabilities,
 	}

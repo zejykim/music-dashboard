@@ -49,6 +49,7 @@ type BluetoothDevice struct {
 
 // BluetoothStatus matches GET /api/bluetooth/status.
 type BluetoothStatus struct {
+	Available    bool              `json:"available"`
 	Powered      bool              `json:"powered"`
 	Discoverable bool              `json:"discoverable"`
 	Pairable     bool              `json:"pairable"`
@@ -67,6 +68,7 @@ type Manager struct {
 	cfg           config.Config
 	runner        platform.CmdRunner
 	hasCmd        func(string) bool
+	hasHCI        func() bool
 	settleDelay   time.Duration
 	mockScanDelay time.Duration
 	logger        *slog.Logger
@@ -81,6 +83,7 @@ func NewManager(cfg config.Config, runner platform.CmdRunner, logger *slog.Logge
 		cfg:           cfg,
 		runner:        runner,
 		hasCmd:        defaultHasCmd,
+		hasHCI:        defaultHasHCI,
 		settleDelay:   800 * time.Millisecond,
 		mockScanDelay: 1500 * time.Millisecond,
 		logger:        logger,
@@ -105,6 +108,19 @@ func defaultHasCmd(name string) bool {
 	}
 	for _, prefix := range []string{"/usr/bin", "/usr/sbin", "/bin", "/sbin"} {
 		if _, err := os.Stat(filepath.Join(prefix, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultHasHCI() bool {
+	entries, err := os.ReadDir("/sys/class/bluetooth")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "hci") {
 			return true
 		}
 	}
@@ -206,6 +222,7 @@ func (m *Manager) ensureBluetoothPowered(ctx context.Context) {
 func (m *Manager) GetStatus(ctx context.Context) BluetoothStatus {
 	if m.cfg.MockMode {
 		return BluetoothStatus{
+			Available:    true,
 			Powered:      true,
 			Discoverable: true,
 			Pairable:     true,
@@ -222,9 +239,15 @@ func (m *Manager) GetStatus(ctx context.Context) BluetoothStatus {
 	discoverable := false
 	pairable := false
 	btName := "MusicBox"
+	hasControllerFromShow := false
 
 	if resShow.Code == 0 && resShow.Stdout != "" {
 		cleanShow := stripANSI(resShow.Stdout)
+		lowerShow := strings.ToLower(cleanShow)
+		if !strings.Contains(lowerShow, "no default controller") &&
+			(strings.Contains(cleanShow, "Controller ") || strings.Contains(lowerShow, "powered:")) {
+			hasControllerFromShow = true
+		}
 		powered = poweredRegex.MatchString(cleanShow)
 		discoverable = discoverableRegex.MatchString(cleanShow)
 		pairable = pairableRegex.MatchString(cleanShow)
@@ -232,6 +255,15 @@ func (m *Manager) GetStatus(ctx context.Context) BluetoothStatus {
 			if n := strings.TrimSpace(match[1]); n != "" {
 				btName = n
 			}
+		}
+	}
+
+	available := hasControllerFromShow || (m.hasHCI != nil && m.hasHCI() && m.hasCmd != nil && m.hasCmd("bluetoothctl"))
+	if !available {
+		return BluetoothStatus{
+			Available: false,
+			Name:      btName,
+			Devices:   []BluetoothDevice{},
 		}
 	}
 
@@ -346,6 +378,7 @@ func (m *Manager) GetStatus(ctx context.Context) BluetoothStatus {
 	wg.Wait()
 
 	return BluetoothStatus{
+		Available:    true,
 		Powered:      powered,
 		Discoverable: discoverable,
 		Pairable:     pairable,

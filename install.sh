@@ -196,6 +196,7 @@ if [ "$SERVER_MODE" = "dedicated" ]; then
     echo "🔑 [3/6] 웹 관리용 Sudoers, 호스트 이름 및 USB 마운트 헬퍼 설정 중..."
     sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-set-hostname" /usr/local/sbin/music-dashboard-set-hostname
     sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-usb-mount" /usr/local/sbin/music-dashboard-usb-mount
+    sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-wifi" /usr/local/sbin/music-dashboard-wifi
 
     USB_DEFAULT_TMP="$(mktemp /tmp/music_dashboard_usb_default.XXXXXX)"
     printf 'DASHBOARD_USER="%s"\n' "$CURRENT_USER" > "$USB_DEFAULT_TMP"
@@ -225,7 +226,8 @@ Cmnd_Alias MUSIC_PWR  = /sbin/reboot, /usr/sbin/reboot, /sbin/poweroff, /usr/sbi
 Cmnd_Alias MUSIC_BT   = /usr/bin/l2ping -c 1 -t 1 *, /usr/sbin/l2ping -c 1 -t 1 *, /usr/bin/hcitool dc *, /usr/sbin/hcitool dc *
 Cmnd_Alias MUSIC_HOST = /usr/local/sbin/music-dashboard-set-hostname *
 Cmnd_Alias MUSIC_USB  = /usr/local/sbin/music-dashboard-usb-mount *
-$CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_SVC, MUSIC_APT, MUSIC_PWR, MUSIC_BT, MUSIC_HOST, MUSIC_USB
+Cmnd_Alias MUSIC_WIFI = /usr/local/sbin/music-dashboard-wifi *, /usr/bin/nmcli radio wifi on, /usr/bin/nmcli radio wifi off, /usr/sbin/rfkill block wifi, /usr/sbin/rfkill unblock wifi, /sbin/rfkill block wifi, /sbin/rfkill unblock wifi
+$CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_SVC, MUSIC_APT, MUSIC_PWR, MUSIC_BT, MUSIC_HOST, MUSIC_USB, MUSIC_WIFI
 EOF
     sudo visudo -cf "$SUDOERS_TMP"
     sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"

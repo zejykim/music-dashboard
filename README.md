@@ -43,6 +43,7 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 * **컨트롤러 자동 복구 & 120초 페어링 보안**: 페어링 검색 허용 시 `Discoverable`과 `Pairable`을 120초 타이머로 동시에 열어 외부 기기 연결 후 자동으로 닫히며, 컨트롤러 전원이 꺼져 있으면 자동으로 활성화
 * **헤드리스 A2DP Sink 자동 구성 & 주변 기기 스캔**: PipeWire 환경에서 로그인 세션 없이도 `Audio Sink` 프로필이 활성화되며, 대시보드에서 직접 주변 블루투스 기기를 검색하고 페어링·신뢰(`trust`)·연결 실행
 * **실시간 자동 동기화 & 등록 기기 관리**: 블루투스 탭이 열려 있는 동안 3초 주기로 기기 목록과 실제 연결 상태(BlueALSA PCM 또는 PipeWire 네이티브 블루투스 오디오 노드 기준)를 자동 동기화하며 연결·해제·기기 삭제 지원
+* **미지원 기기 탭 비활성화**: 블루투스 어댑터가 없는 시스템에서는 UI 레이아웃을 유지하기 위해 탭을 숨기지 않고 선택만 비활성화 처리
 
 ### 5. 💾 로컬 음악 (`local`)
 * **USB 자동 마운트 & 안전 제거**: USB 저장장치 연결 시 `udev` 규칙으로 자동 마운트되며, 미마운트 장치 수동 마운트 및 안전 제거(Unmount) 지원
@@ -52,14 +53,15 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 ### 6. 🧩 시스템 서비스 (`services`)
 * **SSH 원격 접속 관리 (시스템 계정 인증)**: 상단 토글 스위치 클릭 시 대시보드 실행 리눅스 계정의 비밀번호 검증(`sudo -k -S true`)을 거쳐 SSH 서비스(`ssh`) 제어
 * **MCP 서버 (Streamable HTTP)**: 대시보드 관리자 세션으로 On/Off·포트 변경(`1024~65535`, 기본 `8100`)·**선택적 Bearer 토큰 인증(기본값: 꺼짐)** 및 토큰 복사/재발급 제어 (최초 설치 기본값: `OFF`)
+* **Wi-Fi 무선 네트워크 관리**: Wi-Fi 하드웨어가 감지된 기기에서 자동 표시되며 On/Off 제어, 현재 연결 SSID·신호 세기 확인, 주변 Wi-Fi 스캔 및 접속, 숨겨진 SSID 직접 연결, 연결 해제·저장된 네트워크 삭제 지원 (`dedicated` 모드 전용, Wi-Fi 미지원 기기에서는 자동 숨김)
 * 주요 오디오·스트리밍 데몬 상태 모니터링 및 원클릭 **시작 / 중지 / 재시작**:
   * 유저 서비스: `shairport-sync`, `gmediarender`, `pipewire`, `wireplumber`, `mono-audio`, `normalizer-audio`, 선택적 `bluealsa-pipewire`·`pipewire_patchbay`(설치된 기기에서만 자동 표시)
   * 시스템 서비스: `nqptp`, `bluetooth`, 선택적 `bluealsa`·`bt-agent`(설치된 기기에서만 자동 표시)
 
 ### 7. 💻 시스템 정보 (`system`)
 * **관리 메뉴 잠금 보호 (기본 암호: `0000`)**: `시스템 서비스`, `시스템 정보`, 상단 **호스트 이름 변경**, **전원 관리** 진입 시 대시보드 관리자 암호 인증을 거치며(세션 30분 유지), `시스템 정보`의 `관리자 암호 관리` 카드에서 암호 변경·즉시 잠금 가능
-* CPU 사용률, CPU 온도, RAM·디스크 사용량, 가동 시간(Uptime), 운영체제, 네트워크 IP 주소, 프로그램 버전 실시간 표시
-* **호스트 이름 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 호스트 이름 옆 연필 아이콘으로 호스트 이름을 변경할 수 있으며, AirPlay 2·DLNA·mDNS·블루투스 기기 이름에도 함께 반영
+* CPU 사용률, CPU 온도, RAM·디스크 사용량, 가동 시간(Uptime), 운영체제, 네트워크 IP 주소(`IP:포트`), 프로그램 버전 실시간 표시
+* **호스트 이름 및 아이콘 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 호스트 이름 옆 연필 아이콘으로 호스트 이름(`AirPlay 2`·`DLNA`·`mDNS`·블루투스 반영)과 대시보드 아이콘(12종 프리셋 또는 커스텀 PNG 이미지 업로드)을 변경할 수 있으며, 변경한 아이콘은 좌측 상단과 브라우저 탭 파비콘에 함께 반영 (`shared` 모드에서도 아이콘 변경 가능)
 * **오디오 출력 및 전환 설정 (1줄 3열)**: `Mono` 다운믹스, 실시간 볼륨 `노멀라이저`(`swh-plugins`), 새 입력 `자동 전환`(2초 크로스페이드, 기본값 `ON`)을 한 줄에서 ON/OFF 제어
 * **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 안전한 **일반 업그레이드 (`apt-get upgrade`, 개수 표시)** 와 커널·의존성 변경으로 보류된 패키지를 포함하는 **전체 업그레이드 (`apt-get dist-upgrade`, 보류 개수 `+K` 및 패키지 배지 표시)** 를 구분 실행하며, 완료 시 안전한 패키지 캐시 정리(`apt-get clean`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
 * **테마 전환 & 헤더 바로가기**: 상단 좌측 음표 아이콘 클릭 시 `오디오 제어` 첫 화면으로 이동하며, 상단 우측 전원 버튼 왼쪽 아이콘으로 `시스템 설정`(기본) → `라이트` → `다크` 테마를 원클릭 전환 가능
@@ -121,7 +123,7 @@ chmod +x install.sh
 2. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
 3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
 4. 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 배치(또는 소스 빌드) 및 `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 방지를 위해 시스템 `python3` 기반 공식 zipapp 우선, 미설치 시 standalone 바이너리 폴백)
-5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount` 및 USB 자동 마운트 `udev` 규칙 등록 (구 `010_music_server_dashboard` 자동 정리)
+5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 (구 `010_music_server_dashboard` 자동 정리)
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 등록 및 `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 

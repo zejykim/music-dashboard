@@ -66,7 +66,7 @@ func TestBluetoothMockAndMACValidation(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&st); err != nil {
 		t.Fatal(err)
 	}
-	if !st.Powered || len(st.Devices) != 2 {
+	if !st.Available || !st.Powered || len(st.Devices) != 2 {
 		t.Fatalf("unexpected mock status: %+v", st)
 	}
 
@@ -121,7 +121,7 @@ func TestBluetoothLinuxStatusPipeWireFallbackTrustAndScan(t *testing.T) {
 	mgr.settleDelay = 0
 
 	st := mgr.GetStatus(context.Background())
-	if !st.Powered || st.Name != "LivingRoom" {
+	if !st.Available || !st.Powered || st.Name != "LivingRoom" {
 		t.Fatalf("unexpected adapter status: %+v", st)
 	}
 	if len(st.Devices) != 2 {
@@ -189,5 +189,30 @@ func TestBluetoothLinuxConnectAndPairEdgeCases(t *testing.T) {
 	}
 	if pairRes["status"] != "paired" {
 		t.Fatalf("expected status=paired, got %+v", pairRes)
+	}
+}
+
+func TestBluetoothUnavailableController(t *testing.T) {
+	runner := &fakeBTRunner{
+		handler: func(cmd string) platform.CmdResult {
+			if cmd == "bluetoothctl show" {
+				return platform.CmdResult{Code: 0, Stdout: "No default controller available\n"}
+			}
+			return platform.CmdResult{Code: 0}
+		},
+	}
+	mgr := NewManager(config.Config{MockMode: false}, runner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	mgr.hasCmd = func(string) bool { return true }
+	mgr.hasHCI = func() bool { return false }
+
+	st := mgr.GetStatus(context.Background())
+	if st.Available {
+		t.Fatalf("expected Available=false when no controller exists, got %+v", st)
+	}
+	if len(st.Devices) != 0 {
+		t.Fatalf("expected empty devices slice, got %+v", st.Devices)
+	}
+	if runner.hasCallPrefix("bluetoothctl devices") {
+		t.Fatal("should not query bluetoothctl devices when controller is unavailable")
 	}
 }

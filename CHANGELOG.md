@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-07
+
+### Added
+- **대시보드 아이콘 및 브라우저 탭 파비콘 커스터마이징**: 상단 헤더 편집 모달에서 12종 프리셋 아이콘 선택 또는 커스텀 이미지 업로드(256×256 PNG 자동 변환)를 지원하며, 좌측 상단 브랜드 아이콘과 브라우저 탭 파비콘에 함께 반영됩니다 (`POST /api/system/icon`, `POST /api/system/icon/upload`, `GET /api/system/favicon`, `GET /api/system/icon/custom.png`).
+- **Wi-Fi 무선 네트워크 관리 (`시스템 서비스` 탭)**: Wi-Fi 하드웨어가 감지된 기기에서 MCP 서버 카드 아래에 `Wi-Fi 무선 네트워크` 카드를 자동 표시하며, On/Off 제어, 현재 연결 SSID·신호 세기 표시, 주변 Wi-Fi 스캔 및 비밀번호 접속, 숨겨진 SSID 직접 연결, 연결 해제 및 저장된 네트워크 삭제를 지원합니다 (`POST /api/system/wifi`, `GET /api/system/wifi/networks`, `POST /api/system/wifi/connect`, `POST /api/system/wifi/disconnect`, `POST /api/system/wifi/forget`, 전용 루트 헬퍼 `music-dashboard-wifi`, 공용 서버 모드에서는 제어 차단).
+- **블루투스 미지원 기기 탭 비활성화**: 블루투스 어댑터가 없는 시스템에서는 `GET /api/bluetooth/status`의 `available: false` 응답에 따라 UI 레이아웃을 유지한 채 `블루투스` 탭 선택을 비활성화합니다.
+
+### Changed
+- **네트워크 IP 주소에 포트 번호 함께 표시**: `시스템 정보` 탭의 `네트워크 IP 주소` 배지를 `IP주소:포트번호` 형식으로 표시하고 `GET /api/system/info` 응답에 `app_port`, `app_icon`, `app_icon_version`, `wifi_available`, `wifi_enabled`, `wifi_manageable`, `wifi_ssid`, `wifi_signal` 필드를 추가했습니다.
+
 ## [2.0.1] - 2026-12-04
 
 ### Fixed
@@ -125,6 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP MCP 서버**: AI 에이전트 연동을 위한 오디오·유튜브·라디오·블루투스·서비스·시스템 원격 제어 및 On/Off 관리
 - **자동 설치 및 Nginx 공존 구성**: systemd user service·lingering·sudoers 자동 설정(`install.sh`) 및 단독/다중 서비스 환경 자동 판별 Nginx 리버스 프록시 설정(`setup-nginx.sh`)
 
+[2.1.0]: https://github.com/zejykim/music-dashboard/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/zejykim/music-dashboard/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/zejykim/music-dashboard/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/zejykim/music-dashboard/compare/v1.4.0...v1.4.1

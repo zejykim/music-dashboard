@@ -152,6 +152,8 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 			// 3. Read-only endpoints across all 9 domains
 			readEndpoints := []string{
 				"/api/system/licenses",
+				"/api/system/favicon",
+				"/api/system/favicon.svg",
 				"/api/system/admin/status",
 				"/api/audio/status",
 				"/api/audio/sources",
@@ -195,6 +197,10 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 					{http.MethodPost, "/api/system/shutdown", nil},
 					{http.MethodPost, "/api/system/hostname", map[string]string{"hostname": "newhost"}},
 					{http.MethodPost, "/api/system/ssh", map[string]any{"enabled": true, "password": "test"}},
+					{http.MethodPost, "/api/system/wifi", map[string]bool{"enabled": false}},
+					{http.MethodPost, "/api/system/wifi/connect", map[string]any{"ssid": "test", "password": "pw"}},
+					{http.MethodPost, "/api/system/wifi/disconnect", nil},
+					{http.MethodPost, "/api/system/wifi/forget", map[string]string{"ssid": "test"}},
 					{http.MethodPost, "/api/updates/check", nil},
 					{http.MethodPost, "/api/local/mount", map[string]string{"dev": "/dev/sda1"}},
 					{http.MethodPost, "/api/local/unmount", map[string]string{"dev": "/dev/sda1"}},
