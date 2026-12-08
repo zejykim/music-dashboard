@@ -45,6 +45,7 @@ type MCPStatusProvider interface {
 // SystemInfo matches GET /api/system/info with additive server_mode and capabilities fields.
 type SystemInfo struct {
 	Hostname             string              `json:"hostname"`
+	DisplayName          string              `json:"display_name"`
 	OSName               string              `json:"os_name"`
 	Uptime               string              `json:"uptime"`
 	CPUPercent           float64             `json:"cpu_percent"`
@@ -96,20 +97,25 @@ type LicensesResponse struct {
 
 // Manager provides system status, admin auth endpoints, SSH, hostname, and power controls.
 type Manager struct {
-	cfg                config.Config
-	auth               *platform.AuthManager
-	runner             platform.CmdRunner
-	mcp                MCPStatusProvider
-	embeddedLicenses   string
-	logger             *slog.Logger
-	hostnameHelperPath string
-	wifiHelperPath     string
-	hasCmd             func(string) bool
-	hasWifiHardware    func() bool
+	cfg                  config.Config
+	auth                 *platform.AuthManager
+	runner               platform.CmdRunner
+	mcp                  MCPStatusProvider
+	embeddedLicenses     string
+	logger               *slog.Logger
+	hostnameHelperPath   string
+	deviceNameHelperPath string
+	wifiHelperPath       string
+	gmediarenderUnitPath string
+	shairportConfPath    string
+	bluetoothConfPath    string
+	hasCmd               func(string) bool
+	hasWifiHardware      func() bool
 
 	mu                 sync.Mutex
 	appIcon            string
 	appIconVersion     string
+	deviceName         string
 	customIconBytes    []byte
 	mockHostname       string
 	mockSSHActive      bool
@@ -135,30 +141,33 @@ func NewManager(
 		logger = slog.Default()
 	}
 	mgr := &Manager{
-		cfg:                cfg,
-		auth:               auth,
-		runner:             runner,
-		mcp:                mcp,
-		embeddedLicenses:   embeddedLicenses,
-		logger:             logger,
-		hostnameHelperPath: defaultHostnameHelperPath,
-		wifiHelperPath:     defaultWifiHelperPath,
-		hasCmd:             defaultHasCmd,
-		hasWifiHardware:    defaultHasWifiHardware,
-		mockSSHActive:      true,
-		mockSSHEnabled:     true,
-		mockWifiAvailable:  true,
-		mockWifiEnabled:    true,
-		mockWifiManageable: true,
-		mockWifiSSID:       "MusicBox-5G",
-		mockWifiSignal:     88,
+		cfg:                  cfg,
+		auth:                 auth,
+		runner:               runner,
+		mcp:                  mcp,
+		embeddedLicenses:     embeddedLicenses,
+		logger:               logger,
+		hostnameHelperPath:   defaultHostnameHelperPath,
+		deviceNameHelperPath: defaultDeviceNameHelperPath,
+		wifiHelperPath:       defaultWifiHelperPath,
+		shairportConfPath:    "/etc/shairport-sync.conf",
+		bluetoothConfPath:    "/etc/bluetooth/main.conf",
+		hasCmd:               defaultHasCmd,
+		hasWifiHardware:      defaultHasWifiHardware,
+		mockSSHActive:        true,
+		mockSSHEnabled:       true,
+		mockWifiAvailable:    true,
+		mockWifiEnabled:      true,
+		mockWifiManageable:   true,
+		mockWifiSSID:         "MusicBox-5G",
+		mockWifiSignal:       88,
 		mockWifiNetworks: []WifiNetwork{
 			{SSID: "MusicBox-5G", Signal: 88, Security: "WPA2 WPA3", InUse: true, Saved: true},
 			{SSID: "HomeWiFi", Signal: 72, Security: "WPA2", InUse: false, Saved: true},
 			{SSID: "Studio-Guest", Signal: 54, Security: "WPA2", InUse: false, Saved: false},
 		},
 	}
-	mgr.appIcon, mgr.appIconVersion = mgr.loadUISettings()
+	mgr.appIcon, mgr.appIconVersion, mgr.deviceName = mgr.loadUISettings()
 	return mgr
 }
 
@@ -214,6 +223,7 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 			requireAdmin(http.HandlerFunc(m.handleHostname)),
 		),
 	)
+	mux.Handle("POST /api/system/device-name", requireAdmin(http.HandlerFunc(m.handleDeviceName)))
 	mux.Handle("POST /api/system/reboot",
 		platform.RequireCap(m.cfg.Capabilities, config.CapPowerControl)(
 			requireAdmin(http.HandlerFunc(m.handleReboot)),
@@ -326,6 +336,7 @@ func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
 
 	return SystemInfo{
 		Hostname:             hostname,
+		DisplayName:          m.CurrentDisplayName(hostname),
 		OSName:               osName,
 		Uptime:               formatUptime(uptimeSec),
 		CPUPercent:           cpuPct,

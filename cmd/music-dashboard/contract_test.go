@@ -135,6 +135,9 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 			if sysInfo["server_mode"] != string(mode) {
 				t.Fatalf("server_mode mismatch: got %v, want %s", sysInfo["server_mode"], mode)
 			}
+			if dn, ok := sysInfo["display_name"].(string); !ok || dn == "" {
+				t.Fatalf("missing or empty display_name in /api/system/info: %#v", sysInfo["display_name"])
+			}
 			caps, ok := sysInfo["capabilities"].(map[string]any)
 			if !ok {
 				t.Fatalf("missing capabilities object: %#v", sysInfo)
@@ -219,6 +222,17 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 				r, b := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/services/shairport-sync.service/restart", nil, adminHdr)
 				if r.StatusCode != http.StatusOK {
 					t.Fatalf("user service restart in shared mode expected 200, got %d: %s", r.StatusCode, string(b))
+				}
+				// Shared-mode device display name change remains allowed and updates display_name
+				rDev, bDev := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/system/device-name", map[string]string{"name": "거실 스피커"}, adminHdr)
+				if rDev.StatusCode != http.StatusOK {
+					t.Fatalf("shared mode device-name expected 200, got %d: %s", rDev.StatusCode, string(bDev))
+				}
+				_, bInfoAfter := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/system/info", nil, nil)
+				var infoAfter map[string]any
+				_ = json.Unmarshal(bInfoAfter, &infoAfter)
+				if infoAfter["display_name"] != "거실 스피커" {
+					t.Fatalf("expected updated display_name in shared mode, got %v", infoAfter["display_name"])
 				}
 			}
 

@@ -61,14 +61,14 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 ### 7. 💻 시스템 정보 (`system`)
 * **관리 메뉴 잠금 보호 (기본 암호: `0000`)**: `시스템 서비스`, `시스템 정보`, 상단 **호스트 이름 변경**, **전원 관리** 진입 시 대시보드 관리자 암호 인증을 거치며(세션 30분 유지), `시스템 정보`의 `관리자 암호 관리` 카드에서 암호 변경·즉시 잠금 가능
 * CPU 사용률, CPU 온도, RAM·디스크 사용량, 가동 시간(Uptime), 운영체제, 네트워크 IP 주소(`IP:포트`), 프로그램 버전 실시간 표시
-* **호스트 이름 및 아이콘 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 호스트 이름 옆 연필 아이콘으로 호스트 이름(`AirPlay 2`·`DLNA`·`mDNS`·블루투스 반영)과 대시보드 아이콘(12종 프리셋 또는 커스텀 PNG 이미지 업로드)을 변경할 수 있으며, 변경한 아이콘은 좌측 상단과 브라우저 탭 파비콘에 함께 반영 (`shared` 모드에서도 아이콘 변경 가능)
+* **호스트 이름(또는 기기 이름) 및 아이콘 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 이름 옆 연필 아이콘으로 이름과 대시보드 아이콘(12종 프리셋 또는 커스텀 PNG 이미지 업로드)을 변경할 수 있으며, 변경한 아이콘은 좌측 상단과 브라우저 탭 파비콘에 함께 반영 (`dedicated` 모드에서는 OS 호스트명과 `AirPlay 2`·`DLNA`·`mDNS`·블루투스에 반영되며, `shared` 모드에서는 OS 호스트명을 유지한 채 상단 헤더 및 `AirPlay 2`·`DLNA`·`Bluetooth` 노출 이름만 한글·영문·숫자·공백 등 1~63자로 변경 가능)
 * **오디오 출력 및 전환 설정 (1줄 3열)**: `Mono` 다운믹스, 실시간 볼륨 `노멀라이저`(`swh-plugins`), 새 입력 `자동 전환`(2초 크로스페이드, 기본값 `ON`)을 한 줄에서 ON/OFF 제어
 * **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 안전한 **일반 업그레이드 (`apt-get upgrade`, 개수 표시)** 와 커널·의존성 변경으로 보류된 패키지를 포함하는 **전체 업그레이드 (`apt-get dist-upgrade`, 보류 개수 `+K` 및 패키지 배지 표시)** 를 구분 실행하며, 완료 시 안전한 패키지 캐시 정리(`apt-get clean`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
 * **테마 전환 & 헤더 바로가기**: 상단 좌측 음표 아이콘 클릭 시 `오디오 제어` 첫 화면으로 이동하며, 상단 우측 전원 버튼 왼쪽 아이콘으로 `시스템 설정`(기본) → `라이트` → `다크` 테마를 원클릭 전환 가능
 * **Developer & 오픈소스 라이선스 고지**: 개발자 정보와 사용된 외부 라이브러리 및 시스템 도구의 라이선스 요약·전문 보기(`THIRD_PARTY_LICENSES.md`) 제공
 * **운영 모드 분리 (`dedicated` / `shared`)**:
   * **`dedicated` (기본값)**: 전용 오디오 기기용으로 전원·호스트 이름·SSH·APT 업데이트·USB 마운트·시스템 서비스 제어를 모두 제공합니다.
-  * **`shared` (공용 서버 모드)**: 다른 웹서비스와 공존하는 서버용으로 호스트 전역 제어 API(`403`) 및 UI 버튼을 자동 비활성화하고, 상단 `공용 모드` 배지와 잠금 안내를 표시합니다.
+  * **`shared` (공용 서버 모드)**: 다른 웹서비스와 공존하는 서버용으로 호스트 전역 제어 API(`403`) 및 UI 버튼을 자동 비활성화하고 상단 `공용 모드` 배지와 잠금 안내를 표시하며, 대시보드 기기 표시 이름(`AirPlay 2`·`DLNA`·`Bluetooth` 연동) 및 아이콘 변경은 지원합니다.
 * **전원 관리**: 상단 전원 버튼으로 관리자 인증 후 시스템 재부팅 및 안전 종료 지원 (`dedicated` 모드)
 
 ---
@@ -123,7 +123,7 @@ chmod +x install.sh
 2. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
 3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
 4. 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 배치(또는 소스 빌드) 및 `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 방지를 위해 시스템 `python3` 기반 공식 zipapp 우선, 미설치 시 standalone 바이너리 폴백)
-5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 (구 `010_music_server_dashboard` 자동 정리)
+5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 / (`shared` 모드) `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 `sudoers` 등록 (구 `010_music_server_dashboard` 자동 정리)
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 등록 및 `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 

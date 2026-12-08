@@ -71,8 +71,8 @@ func TestSystemInfoAndLicenses(t *testing.T) {
 	if info.AppVersion != config.AppVersion {
 		t.Fatalf("expected app_version %s, got %s", config.AppVersion, info.AppVersion)
 	}
-	if info.AppVersion != "2.1.0" {
-		t.Fatalf("expected app_version 2.1.0, got %s", info.AppVersion)
+	if info.AppVersion != "2.1.1" {
+		t.Fatalf("expected app_version 2.1.1, got %s", info.AppVersion)
 	}
 	if info.AppIcon != DefaultAppIcon {
 		t.Fatalf("expected default app_icon %q, got %q", DefaultAppIcon, info.AppIcon)
@@ -690,4 +690,282 @@ func (s *stdinCapturingRunner) RunShell(ctx context.Context, cmd string, opts pl
 
 func (s *stdinCapturingRunner) Stream(ctx context.Context, cmd string, opts platform.CmdOptions, cb func(string) error) (int, error) {
 	return s.inner.Stream(ctx, cmd, opts, cb)
+}
+
+func TestValidateDeviceName(t *testing.T) {
+	validCases := []struct {
+		raw  string
+		want string
+	}{
+		{"거실 스피커", "거실 스피커"},
+		{"  Living Room 01  ", "Living Room 01"},
+		{"studio-dac_v2", "studio-dac_v2"},
+		{strings.Repeat("가", 63), strings.Repeat("가", 63)},
+	}
+	for _, tc := range validCases {
+		got, err := ValidateDeviceName(tc.raw)
+		if err != nil {
+			t.Fatalf("expected valid name for %q, got error: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ValidateDeviceName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		strings.Repeat("a", 64),
+		strings.Repeat("가", 64),
+		"line1\nline2",
+		"tab\tname",
+		`bad"quote`,
+		`bad'quote`,
+		`bad\slash`,
+		"bad`tick",
+		"bad$var",
+		"bad;semi",
+		"bad%H",
+	}
+	for _, raw := range invalidCases {
+		if got, err := ValidateDeviceName(raw); err == nil {
+			t.Fatalf("expected error for invalid name %q, got %q", raw, got)
+		}
+	}
+}
+
+func TestReplaceGMediaRenderFriendlyName(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		newName string
+		want    string
+		changed bool
+	}{
+		{
+			name:    "short flag quoted %H",
+			in:      "[Service]\nExecStart=/usr/bin/gmediarender -f \"%H\" -I 0.0.0.0\n",
+			newName: "거실 스피커",
+			want:    "[Service]\nExecStart=/usr/bin/gmediarender -f \"거실 스피커\" -I 0.0.0.0\n",
+			changed: true,
+		},
+		{
+			name:    "short flag unquoted %H",
+			in:      "[Service]\nExecStart=/usr/bin/gmediarender -f %H --port=49494\n",
+			newName: "Bedroom",
+			want:    "[Service]\nExecStart=/usr/bin/gmediarender -f \"Bedroom\" --port=49494\n",
+			changed: true,
+		},
+		{
+			name:    "long flag equals",
+			in:      "[Service]\nExecStart=/usr/bin/gmediarender --friendly-name=%H\n",
+			newName: "Study Room",
+			want:    "[Service]\nExecStart=/usr/bin/gmediarender --friendly-name=\"Study Room\"\n",
+			changed: true,
+		},
+		{
+			name:    "long flag spaced single quotes",
+			in:      "[Service]\nExecStart=/usr/bin/gmediarender --friendly-name 'Old Name' -u uuid\n",
+			newName: "New Name",
+			want:    "[Service]\nExecStart=/usr/bin/gmediarender --friendly-name \"New Name\" -u uuid\n",
+			changed: true,
+		},
+		{
+			name:    "no friendly flag appends -f",
+			in:      "# ExecStart=/ignored\n[Service]\nExecStart=/usr/bin/gmediarender -I 0.0.0.0\n",
+			newName: "거실",
+			want:    "# ExecStart=/ignored\n[Service]\nExecStart=/usr/bin/gmediarender -I 0.0.0.0 -f \"거실\"\n",
+			changed: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed := replaceGMediaRenderFriendlyName(tc.in, tc.newName)
+			if changed != tc.changed {
+				t.Fatalf("changed = %v, want %v", changed, tc.changed)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeviceNameSharedVsDedicatedAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfgShared := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     true,
+		Mode:         config.ModeShared,
+		Capabilities: config.DefaultCapabilities(config.ModeShared),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{
+		ConfigDir:           dir,
+		DisableFailureDelay: true,
+		Logger:              logger,
+	})
+	mgr := NewManager(cfgShared, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	// Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodPost, "/api/system/device-name", strings.NewReader(`{"name":"거실"}`)))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recUnauth.Code)
+	}
+
+	tok, err := auth.CreateSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dedicated mode rejects /api/system/device-name with 400
+	muxDed, authDed := newTestSystemMux(t, config.ModeDedicated)
+	tokDed, _ := authDed.CreateSession()
+	reqDed := httptest.NewRequest(http.MethodPost, "/api/system/device-name", strings.NewReader(`{"name":"거실"}`))
+	reqDed.Header.Set("X-Admin-Token", tokDed)
+	recDed := httptest.NewRecorder()
+	muxDed.ServeHTTP(recDed, reqDed)
+	if recDed.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 in dedicated mode, got %d (%s)", recDed.Code, recDed.Body.String())
+	}
+
+	// Shared mode updates display_name without changing hostname
+	reqSet := httptest.NewRequest(http.MethodPost, "/api/system/device-name", strings.NewReader(`{"name":"거실 스피커"}`))
+	reqSet.Header.Set("X-Admin-Token", tok)
+	recSet := httptest.NewRecorder()
+	mux.ServeHTTP(recSet, reqSet)
+	if recSet.Code != http.StatusOK {
+		t.Fatalf("expected 200 in shared mode, got %d (%s)", recSet.Code, recSet.Body.String())
+	}
+
+	recInfo := httptest.NewRecorder()
+	mux.ServeHTTP(recInfo, httptest.NewRequest(http.MethodGet, "/api/system/info", nil))
+	var info SystemInfo
+	if err := json.NewDecoder(recInfo.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if info.DisplayName != "거실 스피커" {
+		t.Fatalf("expected display_name '거실 스피커', got %q", info.DisplayName)
+	}
+	if info.Hostname == "거실 스피커" {
+		t.Fatalf("expected OS hostname unchanged, got %q", info.Hostname)
+	}
+
+	// Changing icon preserves device_name, and reloading preserves both
+	reqIcon := httptest.NewRequest(http.MethodPost, "/api/system/icon", strings.NewReader(`{"icon":"speaker"}`))
+	reqIcon.Header.Set("X-Admin-Token", tok)
+	recIcon := httptest.NewRecorder()
+	mux.ServeHTTP(recIcon, reqIcon)
+	if recIcon.Code != http.StatusOK {
+		t.Fatalf("expected 200 on icon change, got %d", recIcon.Code)
+	}
+
+	mgrReloaded := NewManager(cfgShared, auth, platform.NewExecRunner(), fakeMCPProvider{}, "# lic", logger)
+	if got := mgrReloaded.CurrentDeviceName(); got != "거실 스피커" {
+		t.Fatalf("expected persisted device_name '거실 스피커', got %q", got)
+	}
+	if got := mgrReloaded.CurrentAppIcon(); got != "speaker" {
+		t.Fatalf("expected persisted app_icon 'speaker', got %q", got)
+	}
+}
+
+func TestDeviceNameNonMockUpdatesServices(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     false,
+		Mode:         config.ModeShared,
+		Capabilities: config.DefaultCapabilities(config.ModeShared),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{
+		ConfigDir:           dir,
+		DisableFailureDelay: true,
+		Logger:              logger,
+	})
+	tok, err := auth.CreateSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unitPath := filepath.Join(dir, "gmediarender.service")
+	if err := os.WriteFile(unitPath, []byte("[Service]\nExecStart=/usr/bin/gmediarender -f \"%H\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	helperPath := filepath.Join(dir, "music-dashboard-set-device-name")
+	if err := os.WriteFile(helperPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedStdin string
+	inner := &fakeSysRunner{
+		handler: func(cmd string) platform.CmdResult {
+			switch {
+			case strings.Contains(cmd, "music-dashboard-set-device-name"):
+				return platform.CmdResult{
+					Code:   0,
+					Stdout: "updated:shairport-sync.conf\nupdated:bluetooth-main.conf\nrestarted:bluetooth.service\n",
+				}
+			case cmd == "systemctl --user is-active gmediarender.service":
+				return platform.CmdResult{Code: 0, Stdout: "active\n"}
+			case cmd == "systemctl --user is-active shairport-sync.service":
+				return platform.CmdResult{Code: 0, Stdout: "active\n"}
+			default:
+				return platform.CmdResult{Code: 0}
+			}
+		},
+	}
+	runner := &stdinCapturingRunner{
+		inner: inner,
+		onInput: func(in string) {
+			capturedStdin = in
+		},
+	}
+
+	mgr := NewManager(cfg, auth, runner, fakeMCPProvider{}, "# lic", logger)
+	mgr.gmediarenderUnitPath = unitPath
+	mgr.deviceNameHelperPath = helperPath
+	mgr.shairportConfPath = filepath.Join(dir, "missing-shairport.conf")
+	mgr.bluetoothConfPath = filepath.Join(dir, "missing-bt.conf")
+
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/system/device-name", strings.NewReader(`{"name":"거실 스피커"}`))
+	req.Header.Set("X-Admin-Token", tok)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	rawUnit, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawUnit), `-f "거실 스피커"`) {
+		t.Fatalf("expected updated gmediarender.service, got:\n%s", string(rawUnit))
+	}
+
+	wantStdin := base64.StdEncoding.EncodeToString([]byte("거실 스피커")) + "\n"
+	if capturedStdin != wantStdin {
+		t.Fatalf("helper stdin = %q, want %q", capturedStdin, wantStdin)
+	}
+
+	for _, expectedCall := range []string{
+		"systemctl --user daemon-reload",
+		"systemctl --user restart gmediarender.service",
+		"systemctl --user restart shairport-sync.service",
+		"sudo -n " + helperPath,
+	} {
+		if !inner.hasCall(expectedCall) {
+			t.Fatalf("expected runner call %q in %v", expectedCall, inner.calls)
+		}
+	}
 }

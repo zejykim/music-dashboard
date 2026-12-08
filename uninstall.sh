@@ -108,6 +108,7 @@ SYS_PATHS=(
     "/etc/udev/rules.d/99-music-dashboard-usb.rules"
     "/etc/default/music-dashboard-usb"
     "/usr/local/sbin/music-dashboard-set-hostname"
+    "/usr/local/sbin/music-dashboard-set-device-name"
     "/usr/local/sbin/music-dashboard-usb-mount"
     "/usr/local/sbin/music-dashboard-wifi"
 )

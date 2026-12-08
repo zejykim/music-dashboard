@@ -120,7 +120,7 @@
         </button>
         <div class="flex items-center space-x-1.5 min-w-0">
           <h1 class="text-xl font-bold tracking-tight text-white truncate">
-            {{ system.hostname || 'MusicBox' }}
+            {{ system.display_name || system.hostname || 'MusicBox' }}
           </h1>
           <span v-if="isSharedMode"
             class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0"
@@ -129,8 +129,8 @@
           </span>
           <button type="button" @click="openHostnameModal"
             class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-300 hover:bg-slate-800/70 transition shrink-0"
-            :title="hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '아이콘 변경'"
-            :aria-label="hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '아이콘 변경'">
+            :title="hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '기기 이름 및 아이콘 변경'"
+            :aria-label="hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '기기 이름 및 아이콘 변경'">
             <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
           </button>
         </div>
@@ -1985,7 +1985,7 @@
           <!-- Disk -->
           <div class="p-4 rounded-xl bg-slate-900/60 border border-slate-800">
             <div class="flex items-center justify-between mb-2">
-              <span class="text-xs text-slate-400">SD 카드 저장공간</span>
+              <span class="text-xs text-slate-400">저장공간</span>
               <span class="text-sm font-mono font-bold text-slate-200">{{ system.disk_percent }}%</span>
             </div>
             <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
@@ -2019,7 +2019,7 @@
             <span class="text-slate-500 block mb-1">프로그램 버전</span>
             <div class="flex items-center space-x-2 mt-1">
               <span class="px-2.5 py-1 rounded bg-purple-500/10 border border-purple-500/30 font-mono font-semibold text-purple-300">
-                {{ system.app_version || '2.1.0' }}
+                {{ system.app_version || '2.1.1' }}
               </span>
             </div>
           </div>
@@ -2459,10 +2459,10 @@
           </div>
           <div class="min-w-0">
             <h3 class="text-base font-bold text-slate-100">
-              {{ hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '아이콘 변경' }}
+              {{ hasCapability('hostname_control') ? '호스트 이름 및 아이콘 변경' : '기기 이름 및 아이콘 변경' }}
             </h3>
             <p class="text-xs text-slate-400 mt-0.5">
-              {{ hasCapability('hostname_control') ? 'AirPlay · DLNA · mDNS 기기 이름과 브라우저 탭 아이콘에 반영됩니다.' : '상단 헤더와 브라우저 탭 아이콘에 함께 반영됩니다.' }}
+              {{ hasCapability('hostname_control') ? 'AirPlay · DLNA · mDNS 기기 이름과 브라우저 탭 아이콘에 반영됩니다.' : '서버 호스트명은 유지되며 AirPlay · DLNA · Bluetooth 노출 이름과 상단 헤더에 반영됩니다.' }}
             </p>
           </div>
         </div>
@@ -2506,14 +2506,19 @@
         </div>
 
         <div>
-          <label for="hostname-edit-input" class="block text-xs font-medium text-slate-300 mb-1.5">새 호스트 이름</label>
+          <label for="hostname-edit-input" class="block text-xs font-medium text-slate-300 mb-1.5">
+            {{ hasCapability('hostname_control') ? '새 호스트 이름' : '새 기기 이름' }}
+          </label>
           <input id="hostname-edit-input" type="text" v-model="hostnameInput"
-            :disabled="!hasCapability('hostname_control') || hostnameLoading"
+            :disabled="hostnameLoading"
             @keyup.enter="submitHostnameChange"
-            placeholder="예: musicbox"
-            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700/80 text-slate-100 text-sm font-mono focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 placeholder-slate-600 transition disabled:opacity-50" />
-          <p v-if="!hasCapability('hostname_control')" class="text-[11px] text-amber-300/90 mt-1">
-            공용 서버 모드에서는 호스트 이름 변경이 제한되며 아이콘만 변경할 수 있습니다.
+            :placeholder="hasCapability('hostname_control') ? '예: musicbox' : '예: 거실 스피커'"
+            :class="[
+              'w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700/80 text-slate-100 text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 placeholder-slate-600 transition disabled:opacity-50',
+              hasCapability('hostname_control') ? 'font-mono' : ''
+            ]" />
+          <p v-if="!hasCapability('hostname_control')" class="text-[11px] text-slate-400 mt-1">
+            한글, 영문, 숫자, 공백 등 1~63자 · 서버 호스트명(<span class="font-mono text-slate-300">{{ system.hostname }}</span>)은 유지되며 AirPlay · DLNA · Bluetooth 이름에만 반영됩니다.
           </p>
           <p v-else class="text-[11px] text-slate-500 mt-1">영문 소문자, 숫자, 하이픈(-) 1~63자 · <span class="text-slate-400">.local 접속 중이면 변경 후 새 주소나 IP로 재접속하세요.</span></p>
           <p v-if="hostnameError" class="text-xs text-red-400 mt-1.5 flex items-center space-x-1">
@@ -2527,7 +2532,7 @@
             class="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition disabled:opacity-50">
             취소
           </button>
-          <button @click="submitHostnameChange" :disabled="hostnameLoading || (hasCapability('hostname_control') && !hostnameInput)"
+          <button @click="submitHostnameChange" :disabled="hostnameLoading || !hostnameInput.trim()"
             class="flex-1 py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold flex items-center justify-center space-x-1.5 shadow-lg shadow-purple-900/30 transition disabled:opacity-50">
             <i v-if="hostnameLoading" data-lucide="loader" class="w-3.5 h-3.5 animate-spin"></i>
             <span>{{ hostnameLoading ? '적용 중...' : '확인 (적용)' }}</span>
@@ -2584,7 +2589,7 @@
   </div>
 
   <!-- App Script -->
-  <script src="/static/js/app.js?v=20261207_03"></script>
+  <script src="/static/js/app.js?v=20261208_01"></script>
 </body>
 
 </html>

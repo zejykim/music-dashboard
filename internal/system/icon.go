@@ -29,6 +29,7 @@ const (
 type uiSettingsFile struct {
 	AppIcon     string `json:"app_icon"`
 	IconVersion string `json:"icon_version,omitempty"`
+	DeviceName  string `json:"device_name,omitempty"`
 }
 
 var appIconSVGPaths = map[string]string{
@@ -88,18 +89,24 @@ func (m *Manager) customIconPath() string {
 	return filepath.Join(m.cfg.ConfigDir, customIconFilename)
 }
 
-func (m *Manager) loadUISettings() (string, string) {
+func (m *Manager) loadUISettings() (string, string, string) {
 	p := m.uiSettingsPath()
 	if p == "" {
-		return DefaultAppIcon, ""
+		return DefaultAppIcon, "", ""
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return DefaultAppIcon, ""
+		return DefaultAppIcon, "", ""
 	}
 	var parsed uiSettingsFile
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return DefaultAppIcon, ""
+		return DefaultAppIcon, "", ""
+	}
+	deviceName := ""
+	if strings.TrimSpace(parsed.DeviceName) != "" {
+		if validName, vErr := ValidateDeviceName(parsed.DeviceName); vErr == nil {
+			deviceName = validName
+		}
 	}
 	clean := strings.TrimSpace(parsed.AppIcon)
 	ver := strings.TrimSpace(parsed.IconVersion)
@@ -110,15 +117,27 @@ func (m *Manager) loadUISettings() (string, string) {
 				if ver == "" {
 					ver = fmt.Sprintf("%d", info.ModTime().UnixMilli())
 				}
-				return CustomAppIcon, ver
+				return CustomAppIcon, ver, deviceName
 			}
 		}
-		return DefaultAppIcon, ""
+		return DefaultAppIcon, "", deviceName
 	}
 	if IsValidAppIcon(clean) {
-		return clean, ver
+		return clean, ver, deviceName
 	}
-	return DefaultAppIcon, ""
+	return DefaultAppIcon, "", deviceName
+}
+
+func (m *Manager) persistUISettings(appIcon, iconVersion, deviceName string) error {
+	p := m.uiSettingsPath()
+	if p == "" {
+		return nil
+	}
+	return platform.WriteJSONAtomic(p, uiSettingsFile{
+		AppIcon:     appIcon,
+		IconVersion: iconVersion,
+		DeviceName:  deviceName,
+	}, 0o600)
 }
 
 // CurrentAppIcon returns the currently configured preset icon ID or CustomAppIcon.
@@ -147,10 +166,11 @@ func (m *Manager) SetAppIcon(iconID string) error {
 		return platform.ErrBadRequest("지원하지 않는 아이콘입니다.")
 	}
 	ver := fmt.Sprintf("%d", time.Now().UnixMilli())
-	if p := m.uiSettingsPath(); p != "" {
-		if err := platform.WriteJSONAtomic(p, uiSettingsFile{AppIcon: clean, IconVersion: ver}, 0o600); err != nil {
-			return platform.ErrInternal(fmt.Sprintf("아이콘 설정 저장 실패: %v", err))
-		}
+	m.mu.Lock()
+	deviceName := m.deviceName
+	m.mu.Unlock()
+	if err := m.persistUISettings(clean, ver, deviceName); err != nil {
+		return platform.ErrInternal(fmt.Sprintf("아이콘 설정 저장 실패: %v", err))
 	}
 	if cp := m.customIconPath(); cp != "" {
 		_ = os.Remove(cp)
@@ -173,15 +193,16 @@ func (m *Manager) SetCustomIcon(pngBytes []byte) error {
 		return platform.ErrBadRequest("유효한 PNG 이미지 파일만 업로드할 수 있습니다.")
 	}
 	ver := fmt.Sprintf("%d", time.Now().UnixMilli())
+	m.mu.Lock()
+	deviceName := m.deviceName
+	m.mu.Unlock()
 	if cp := m.customIconPath(); cp != "" {
 		if err := platform.WriteFileAtomic(cp, pngBytes, 0o600); err != nil {
 			return platform.ErrInternal(fmt.Sprintf("커스텀 아이콘 저장 실패: %v", err))
 		}
 	}
-	if p := m.uiSettingsPath(); p != "" {
-		if err := platform.WriteJSONAtomic(p, uiSettingsFile{AppIcon: CustomAppIcon, IconVersion: ver}, 0o600); err != nil {
-			return platform.ErrInternal(fmt.Sprintf("아이콘 설정 저장 실패: %v", err))
-		}
+	if err := m.persistUISettings(CustomAppIcon, ver, deviceName); err != nil {
+		return platform.ErrInternal(fmt.Sprintf("아이콘 설정 저장 실패: %v", err))
 	}
 	copied := append([]byte(nil), pngBytes...)
 	m.mu.Lock()

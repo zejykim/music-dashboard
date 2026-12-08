@@ -189,6 +189,7 @@ createApp({
     // 시스템 상태
     const system = ref({
       hostname: 'MusicBox',
+      display_name: 'MusicBox',
       os_name: 'Linux Audio Server',
       uptime: '',
       cpu_percent: 0,
@@ -1443,18 +1444,18 @@ createApp({
         return;
       }
       clearPendingCustomIcon();
-      hostnameInput.value = system.value.hostname || '';
+      hostnameInput.value = hasCapability('hostname_control')
+        ? (system.value.hostname || '')
+        : (system.value.display_name || system.value.hostname || '');
       hostnameIconInput.value = system.value.app_icon || 'music';
       hostnameError.value = '';
       showHostnameModal.value = true;
       refreshIcons();
       nextTick(() => {
-        if (hasCapability('hostname_control')) {
-          const input = document.getElementById('hostname-edit-input');
-          if (input) {
-            input.focus();
-            input.select();
-          }
+        const input = document.getElementById('hostname-edit-input');
+        if (input) {
+          input.focus();
+          input.select();
         }
       });
     };
@@ -1468,20 +1469,24 @@ createApp({
 
     const submitHostnameChange = async () => {
       const canRenameHost = hasCapability('hostname_control');
-      const nextHost = (hostnameInput.value || '').trim().toLowerCase();
-      const currentHost = (system.value.hostname || '').trim().toLowerCase();
+      const nextName = canRenameHost
+        ? (hostnameInput.value || '').trim().toLowerCase()
+        : (hostnameInput.value || '').trim();
+      const currentName = canRenameHost
+        ? (system.value.hostname || '').trim().toLowerCase()
+        : (system.value.display_name || system.value.hostname || '').trim();
       const nextIcon = hostnameIconInput.value || 'music';
       const currentIcon = system.value.app_icon || 'music';
 
-      const hostChanged = canRenameHost && nextHost !== currentHost;
+      const nameChanged = nextName !== currentName;
       const customUploadPending = !!pendingCustomIconBlob;
       const iconChanged = customUploadPending || (nextIcon !== 'custom' && nextIcon !== currentIcon);
 
-      if (canRenameHost && !nextHost) {
-        hostnameError.value = '새 호스트 이름을 입력해주세요.';
+      if (!nextName) {
+        hostnameError.value = canRenameHost ? '새 호스트 이름을 입력해주세요.' : '새 기기 이름을 입력해주세요.';
         return;
       }
-      if (!hostChanged && !iconChanged) {
+      if (!nameChanged && !iconChanged) {
         clearPendingCustomIcon();
         showHostnameModal.value = false;
         return;
@@ -1536,11 +1541,13 @@ createApp({
           refreshIcons();
         }
 
-        if (hostChanged) {
-          const res = await fetch('/api/system/hostname', {
+        if (nameChanged) {
+          const endpoint = canRenameHost ? '/api/system/hostname' : '/api/system/device-name';
+          const payload = canRenameHost ? { hostname: nextName } : { name: nextName };
+          const res = await fetch(endpoint, {
             method: 'POST',
             headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ hostname: nextHost })
+            body: JSON.stringify(payload)
           });
           if (res.status === 401) {
             showHostnameModal.value = false;
@@ -1550,10 +1557,15 @@ createApp({
           }
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            hostnameError.value = data.detail || '호스트 이름 변경에 실패했습니다.';
+            hostnameError.value = data.detail || (canRenameHost ? '호스트 이름 변경에 실패했습니다.' : '기기 이름 변경에 실패했습니다.');
             return;
           }
-          system.value.hostname = data.hostname || nextHost;
+          if (canRenameHost) {
+            system.value.hostname = data.hostname || nextName;
+            system.value.display_name = data.hostname || nextName;
+          } else {
+            system.value.display_name = data.display_name || nextName;
+          }
         }
 
         showHostnameModal.value = false;

@@ -233,7 +233,22 @@ EOF
     sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"
     rm -f "$SUDOERS_TMP"
 else
-    echo "🔒 [3/6] 공용 서버 모드(shared): 전역 sudoers / udev USB 마운트 / 호스트 헬퍼 설치를 건너뜁니다."
+    echo "🔒 [3/6] 공용 서버 모드(shared): 최소 권한 기기 이름 헬퍼만 설정합니다 (전역 호스트 제어 비활성화)..."
+    if sudo install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/music-dashboard-set-device-name" /usr/local/sbin/music-dashboard-set-device-name; then
+        sudo rm -f /etc/sudoers.d/010_music_server_dashboard
+        SUDOERS_FILE="/etc/sudoers.d/010_music_dashboard"
+        SUDOERS_TMP="$(mktemp /tmp/music_dashboard_sudoers.XXXXXX)"
+        cat <<EOF > "$SUDOERS_TMP"
+# Music Server Web Dashboard Sudoers Privileges (shared mode: device name helper only)
+Cmnd_Alias MUSIC_DEVNAME = /usr/local/sbin/music-dashboard-set-device-name
+$CURRENT_USER ALL=(ALL) NOPASSWD: MUSIC_DEVNAME
+EOF
+        sudo visudo -cf "$SUDOERS_TMP"
+        sudo install -m 0440 -o root -g root "$SUDOERS_TMP" "$SUDOERS_FILE"
+        rm -f "$SUDOERS_TMP"
+    else
+        echo "⚠️  AirPlay/Bluetooth 기기 이름 헬퍼 설치를 건너뛰었습니다 (sudo 권한 없음). DLNA/대시보드 이름만 연동됩니다."
+    fi
 fi
 
 echo "⚙️  [4/6] Systemd 사용자 서비스(music-dashboard, normalizer-audio) 등록 중..."

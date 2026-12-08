@@ -1,0 +1,368 @@
+package system
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"music-dashboard/internal/platform"
+)
+
+const defaultDeviceNameHelperPath = "/usr/local/sbin/music-dashboard-set-device-name"
+
+// ValidateDeviceName validates a shared-mode device display name (1..63 printable runes, no quotes/shell/control chars).
+func ValidateDeviceName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", platform.ErrBadRequest("기기 이름을 입력해주세요.")
+	}
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 63 {
+		return "", platform.ErrBadRequest("기기 이름은 1~63자 이내여야 하며, 줄바꿈·제어문자 및 특수문자(\" ' \\ ` $ ; %)는 사용할 수 없습니다.")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return "", platform.ErrBadRequest("기기 이름은 1~63자 이내여야 하며, 줄바꿈·제어문자 및 특수문자(\" ' \\ ` $ ; %)는 사용할 수 없습니다.")
+		}
+		switch r {
+		case '"', '\'', '\\', '`', '$', ';', '%':
+			return "", platform.ErrBadRequest("기기 이름은 1~63자 이내여야 하며, 줄바꿈·제어문자 및 특수문자(\" ' \\ ` $ ; %)는 사용할 수 없습니다.")
+		}
+	}
+	return name, nil
+}
+
+// CurrentDeviceName returns the persisted shared-mode device name (or empty string if unset).
+func (m *Manager) CurrentDeviceName() string {
+	m.mu.Lock()
+	name := m.deviceName
+	m.mu.Unlock()
+	return name
+}
+
+// CurrentDisplayName returns the header/service display name for the active mode.
+// In dedicated mode (hostname_control=true), it always reflects the OS hostname.
+func (m *Manager) CurrentDisplayName(hostname string) string {
+	if m.cfg.Capabilities.HostnameControl {
+		return hostname
+	}
+	if name := m.CurrentDeviceName(); name != "" {
+		return name
+	}
+	return hostname
+}
+
+// SetDeviceNameConfig validates and persists the shared-mode device name in ui_settings.json.
+func (m *Manager) SetDeviceNameConfig(name string) error {
+	clean, err := ValidateDeviceName(name)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	icon := m.appIcon
+	iconVer := m.appIconVersion
+	m.mu.Unlock()
+	if icon == "" {
+		icon = DefaultAppIcon
+	}
+	if err := m.persistUISettings(icon, iconVer, clean); err != nil {
+		return platform.ErrInternal(fmt.Sprintf("기기 이름 설정 저장 실패: %v", err))
+	}
+	m.mu.Lock()
+	m.deviceName = clean
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) resolveGMediaRenderUnitPath() string {
+	if strings.TrimSpace(m.gmediarenderUnitPath) != "" {
+		return m.gmediarenderUnitPath
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "systemd", "user", "gmediarender.service")
+}
+
+// replaceGMediaRenderFriendlyName updates the -f / --friendly-name option in an active ExecStart= line.
+func replaceGMediaRenderFriendlyName(content, newName string) (string, bool) {
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	lines := strings.Split(content, "\n")
+	changed := false
+	for i, rawLine := range lines {
+		line := strings.TrimSuffix(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "ExecStart=") {
+			continue
+		}
+		eqIdx := strings.IndexByte(line, '=')
+		prefix := line[:eqIdx+1]
+		cmdPart := strings.TrimSpace(line[eqIdx+1:])
+		if cmdPart == "" {
+			continue
+		}
+		nextCmd := replaceExecStartFriendlyFlag(cmdPart, newName)
+		if nextCmd != cmdPart {
+			lines[i] = prefix + nextCmd
+			changed = true
+		} else {
+			lines[i] = prefix + cmdPart
+		}
+	}
+	if !changed {
+		return content, false
+	}
+	return strings.Join(lines, newline), true
+}
+
+func replaceExecStartFriendlyFlag(cmdPart, newName string) string {
+	type span struct {
+		start int
+		end   int
+		text  string
+	}
+	var tokens []span
+	i := 0
+	n := len(cmdPart)
+	for i < n {
+		for i < n && (cmdPart[i] == ' ' || cmdPart[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		var quote byte
+		for i < n {
+			c := cmdPart[i]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				i++
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				i++
+				continue
+			}
+			if c == ' ' || c == '\t' {
+				break
+			}
+			i++
+		}
+		tokens = append(tokens, span{start: start, end: i, text: cmdPart[start:i]})
+	}
+
+	if len(tokens) == 0 {
+		return cmdPart
+	}
+
+	quoted := fmt.Sprintf("%q", newName)
+	for idx := 0; idx < len(tokens); idx++ {
+		tok := tokens[idx].text
+		switch {
+		case tok == "-f":
+			if idx+1 < len(tokens) {
+				return cmdPart[:tokens[idx+1].start] + quoted + cmdPart[tokens[idx+1].end:]
+			}
+			return cmdPart[:tokens[idx].end] + " " + quoted
+		case tok == "--friendly-name":
+			if idx+1 < len(tokens) {
+				return cmdPart[:tokens[idx+1].start] + quoted + cmdPart[tokens[idx+1].end:]
+			}
+			return cmdPart[:tokens[idx].end] + " " + quoted
+		case strings.HasPrefix(tok, "-f="):
+			return cmdPart[:tokens[idx].start] + "-f " + quoted + cmdPart[tokens[idx].end:]
+		case strings.HasPrefix(tok, "--friendly-name="):
+			return cmdPart[:tokens[idx].start] + "--friendly-name=" + quoted + cmdPart[tokens[idx].end:]
+		}
+	}
+
+	return cmdPart + " -f " + quoted
+}
+
+func (m *Manager) updateGMediaRenderUnit(ctx context.Context, newName string) (updated bool, restarted bool, err error) {
+	unitPath := m.resolveGMediaRenderUnitPath()
+	if unitPath == "" {
+		return false, false, nil
+	}
+	raw, err := os.ReadFile(unitPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("gmediarender.service 읽기 실패: %w", err)
+	}
+	next, changed := replaceGMediaRenderFriendlyName(string(raw), newName)
+	if changed {
+		if err := platform.WriteFileAtomic(unitPath, []byte(next), 0o644); err != nil {
+			return false, false, fmt.Errorf("gmediarender.service 저장 실패: %w", err)
+		}
+		updated = true
+	}
+
+	_ = m.runner.Run(ctx, []string{"systemctl", "--user", "daemon-reload"}, platform.CmdOptions{Timeout: 5 * time.Second})
+	rAct := m.runner.Run(ctx, []string{"systemctl", "--user", "is-active", "gmediarender.service"}, platform.CmdOptions{Timeout: 3 * time.Second})
+	if rAct.Code == 0 && strings.TrimSpace(rAct.Stdout) == "active" {
+		rRst := m.runner.Run(ctx, []string{"systemctl", "--user", "restart", "gmediarender.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
+		if rRst.Code == 0 {
+			restarted = true
+		}
+	}
+	return updated, restarted, nil
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) handleDeviceName(w http.ResponseWriter, r *http.Request) {
+	if m.cfg.Capabilities.HostnameControl {
+		platform.WriteError(w, platform.ErrBadRequest("단독 모드에서는 호스트 이름 변경을 사용하세요."))
+		return
+	}
+
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	newName, err := ValidateDeviceName(req.Name)
+	if err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	oldName := m.CurrentDisplayName(m.currentHostname())
+	if newName == oldName {
+		platform.WriteError(w, platform.ErrBadRequest("현재 기기 이름과 동일합니다."))
+		return
+	}
+
+	if m.cfg.MockMode {
+		if err := m.SetDeviceNameConfig(newName); err != nil {
+			platform.WriteError(w, err)
+			return
+		}
+		m.logger.Info("device display name changed (mock)", "old", oldName, "new", newName)
+		platform.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":             "ok",
+			"device_name":        newName,
+			"display_name":       newName,
+			"updated_services":   []string{},
+			"restarted_services": []string{},
+			"message":            fmt.Sprintf("기기 이름이 '%s'(으)로 변경되었습니다. (Windows mock)", newName),
+		})
+		return
+	}
+
+	updatedServices := []string{}
+	restartedServices := []string{}
+
+	dlnaUpdated, dlnaRestarted, err := m.updateGMediaRenderUnit(r.Context(), newName)
+	if err != nil {
+		platform.WriteError(w, platform.ErrInternal(err.Error()))
+		return
+	}
+	if dlnaUpdated {
+		updatedServices = append(updatedServices, "gmediarender")
+	}
+	if dlnaRestarted {
+		restartedServices = append(restartedServices, "gmediarender.service")
+	}
+
+	_, helperErr := os.Stat(m.deviceNameHelperPath)
+	if helperErr == nil {
+		encoded := base64.StdEncoding.EncodeToString([]byte(newName))
+		res := m.runner.Run(r.Context(), []string{"sudo", "-n", m.deviceNameHelperPath}, platform.CmdOptions{
+			Input:   []byte(encoded + "\n"),
+			Timeout: 15 * time.Second,
+		})
+		if res.Code != 0 {
+			detail := strings.TrimSpace(res.Stderr)
+			if detail == "" {
+				detail = strings.TrimSpace(res.Stdout)
+			}
+			platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("기기 이름 변경 실패: %s", detail)))
+			return
+		}
+		for _, line := range strings.Split(res.Stdout, "\n") {
+			trimmed := strings.TrimSpace(line)
+			switch trimmed {
+			case "updated:shairport-sync.conf":
+				updatedServices = append(updatedServices, "shairport-sync")
+			case "updated:bluetooth-main.conf":
+				updatedServices = append(updatedServices, "bluetooth")
+			default:
+				if strings.HasPrefix(trimmed, "restarted:") {
+					svc := strings.TrimPrefix(trimmed, "restarted:")
+					if svc != "" && !containsString(restartedServices, svc) {
+						restartedServices = append(restartedServices, svc)
+					}
+				}
+			}
+		}
+	} else if fileExists(m.shairportConfPath) || fileExists(m.bluetoothConfPath) {
+		platform.WriteError(w, platform.ErrInternal(
+			"기기 이름 변경 헬퍼(/usr/local/sbin/music-dashboard-set-device-name)가 설치되지 않았습니다. install.sh --mode shared를 다시 실행하세요.",
+		))
+		return
+	}
+
+	if !containsString(restartedServices, "shairport-sync.service") {
+		rUsr := m.runner.Run(r.Context(), []string{"systemctl", "--user", "is-active", "shairport-sync.service"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		if rUsr.Code == 0 && strings.TrimSpace(rUsr.Stdout) == "active" {
+			rRst := m.runner.Run(r.Context(), []string{"systemctl", "--user", "restart", "shairport-sync.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
+			if rRst.Code == 0 {
+				restartedServices = append(restartedServices, "shairport-sync.service")
+			}
+		}
+	}
+
+	if err := m.SetDeviceNameConfig(newName); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+
+	m.logger.Info("device display name changed", "old", oldName, "new", newName, "updated", updatedServices, "restarted", restartedServices)
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":             "ok",
+		"device_name":        newName,
+		"display_name":       newName,
+		"updated_services":   updatedServices,
+		"restarted_services": restartedServices,
+		"message":            fmt.Sprintf("기기 이름이 '%s'(으)로 변경되었습니다.", newName),
+	})
+}

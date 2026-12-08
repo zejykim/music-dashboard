@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-08
+
+### Added
+- **공용 서버 모드(`shared`) 전용 기기 표시 이름 연동**: 공용 서버 모드에서 OS 호스트명을 변경하지 않고 좌측 상단 표시 이름과 오디오 노출 이름(`gmediarender`, `shairport-sync`, `bluetooth`)만 자유로운 문자열(한글·영문·숫자·공백 등 1~63자)로 변경할 수 있습니다 (`POST /api/system/device-name`, `GET /api/system/info`에 `display_name` 필드 추가, 최소 권한 전용 루트 헬퍼 `music-dashboard-set-device-name` 추가).
+
+### Changed
+- **공용 서버 모드 최소 권한 `sudoers` 분리**: `install.sh --mode shared` 실행 시 호스트 전역 제어 권한은 부여하지 않고 `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 규칙만 등록하도록 변경했으며, `uninstall.sh` 제거 대상에도 해당 헬퍼를 포함했습니다.
+
 ## [2.1.0] - 2026-12-07
 
 ### Added
