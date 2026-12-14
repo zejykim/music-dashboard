@@ -125,7 +125,7 @@ createApp({
         return radioChannels.value;
       }
       if (radioCategoryFilter.value === '기타') {
-        return radioChannels.value.filter(ch => ['기타', 'EBS', 'TBS', 'TBN'].includes(ch.broadcaster));
+        return radioChannels.value.filter(ch => ['EBS', 'TBS', 'TBN'].includes(ch.broadcaster));
       }
       return radioChannels.value.filter(ch => ch.broadcaster === radioCategoryFilter.value);
     });
@@ -2106,9 +2106,13 @@ createApp({
           youtubeSearchResults.value = await res.json();
           youtubeActiveSubtab.value = 'search';
           refreshIcons();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          alert(data.detail || '유튜브 검색에 실패했습니다.');
         }
       } catch (err) {
         console.error('유튜브 검색 실패:', err);
+        alert('유튜브 검색 중 오류가 발생했습니다: ' + err.message);
       } finally {
         isSearchingYoutube.value = false;
         refreshIcons();

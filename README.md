@@ -32,11 +32,11 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 * **엔진 업데이트**: 독립 `yt-dlp` 바이너리(`~/.local/bin/yt-dlp`) 버전 조회 및 원클릭 최신 버전 업그레이드 (`yt-dlp -U`)
 
 ### 3. 📻 라디오 (`radio`)
-* **국내 주요 16개 인터넷 라디오 채널 지원**:
+* **국내 주요 15개 인터넷 라디오 채널 지원**:
   * **KBS**: 1FM(클래식FM), 2FM(쿨FM), 제1라디오, 제2라디오(해피FM)
   * **MBC**: FM4U, 표준FM, 올댓뮤직
   * **SBS**: 파워FM, 러브FM, 고릴라디오M
-  * **CBS / EBS / 기타**: CBS 음악FM, CBS 표준FM, EBS FM, TBS FM, TBN 한국교통방송, 국악방송
+  * **CBS / EBS / 기타**: CBS 음악FM, CBS 표준FM, EBS FM, TBS FM, TBN 한국교통방송
 * **동적 스트림 주소 해석**: KBS·MBC·SBS 공식 API에서 실시간 스트림(`.m3u8`) 주소를 직접 획득해 `mpv`로 재생
 
 ### 4. 📶 블루투스 (`bluetooth`)
@@ -122,7 +122,7 @@ chmod +x install.sh
 1. 서버 운영 모드 선택(`dedicated` / `shared`) 및 `~/.config/music-dashboard/server_mode.json`(`0600`) 저장
 2. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
 3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
-4. 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 배치(또는 소스 빌드) 및 `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 방지를 위해 시스템 `python3` 기반 공식 zipapp 우선, 미설치 시 standalone 바이너리 폴백)
+4. 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 배치(또는 소스 빌드) 및 `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 및 zipapp 미캐시 지연 방지를 위해 시스템 `python3` 기반 공식 zipapp을 `~/.local/share/music-dashboard/yt-dlp`에 풀어 `.pyc` 사전 컴파일 후 래퍼 연결, 미설치 시 standalone 바이너리 폴백)
 5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 / (`shared` 모드) `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 `sudoers` 등록 (구 `010_music_server_dashboard` 자동 정리)
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 등록 및 `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내

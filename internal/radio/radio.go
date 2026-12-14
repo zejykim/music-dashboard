@@ -40,7 +40,7 @@ type RadioChannel struct {
 	Name        string  `json:"name"`
 	Broadcaster string  `json:"broadcaster"`
 	Category    string  `json:"category"`
-	Frequency   *string `json:"frequency"`
+	Frequency   *string `json:"frequency,omitempty"`
 	Description string  `json:"description"`
 	Icon        string  `json:"icon"`
 	LogoBG      string  `json:"logo_bg"`
@@ -58,26 +58,23 @@ type RadioStatus struct {
 	Muted              bool    `json:"muted"`
 }
 
-func strPtr(s string) *string { return &s }
-
-// Channels contains all 16 Korean internet radio channels.
+// Channels contains all 15 Korean internet radio channels.
 var Channels = []RadioChannel{
-	{ID: "kbs_1fm", Name: "KBS 1FM (클래식FM)", Broadcaster: "KBS", Category: "음악", Frequency: strPtr("93.1 MHz"), Description: "클래식, 재즈, 국악 전문 음악 라디오", Icon: "music", LogoBG: "bg-amber-500/10 text-amber-400 border-amber-500/20"},
-	{ID: "kbs_2fm", Name: "KBS 2FM (쿨FM)", Broadcaster: "KBS", Category: "대중음악", Frequency: strPtr("89.1 MHz"), Description: "대중가요, 예능 및 인기 DJ 프로그램", Icon: "radio", LogoBG: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20"},
-	{ID: "kbs_1radio", Name: "KBS 제1라디오", Broadcaster: "KBS", Category: "뉴스/시사", Frequency: strPtr("97.3 MHz"), Description: "실시간 뉴스, 시사, 정보 채널", Icon: "newspaper", LogoBG: "bg-blue-500/10 text-blue-400 border-blue-500/20"},
-	{ID: "kbs_2radio", Name: "KBS 제2라디오 (해피FM)", Broadcaster: "KBS", Category: "종합/가요", Frequency: strPtr("106.1 MHz"), Description: "추억의 가요, 올드가요, 편안한 음악", Icon: "smile", LogoBG: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"},
-	{ID: "mbc_fm4u", Name: "MBC FM4U", Broadcaster: "MBC", Category: "대중음악", Frequency: strPtr("91.9 MHz"), Description: "배철수의 음악캠프, 정오의 희망곡 등 인기 음악", Icon: "music-2", LogoBG: "bg-indigo-500/10 text-indigo-400 border-indigo-500/20"},
-	{ID: "mbc_sfm", Name: "MBC 표준FM", Broadcaster: "MBC", Category: "뉴스/시사/교양", Frequency: strPtr("95.9 MHz"), Description: "시선집중, 싱글벙글쇼, 여성시대", Icon: "radio", LogoBG: "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"},
-	{ID: "mbc_allthat", Name: "MBC 올댓뮤직", Broadcaster: "MBC", Category: "음악", Frequency: strPtr("웹 전용"), Description: "24시간 논스톱 음악 연속 재생 스트림", Icon: "disc", LogoBG: "bg-sky-500/10 text-sky-400 border-sky-500/20"},
-	{ID: "sbs_powerfm", Name: "SBS 파워FM", Broadcaster: "SBS", Category: "대중음악/예능", Frequency: strPtr("107.7 MHz"), Description: "두시탈출 컬투쇼, 영스트리트, 인기 예능", Icon: "radio", LogoBG: "bg-red-500/10 text-red-400 border-red-500/20"},
-	{ID: "sbs_lovefm", Name: "SBS 러브FM", Broadcaster: "SBS", Category: "종합/교양", Frequency: strPtr("103.5 MHz"), Description: "시사, 교양, 대중가요 프로그램", Icon: "heart", LogoBG: "bg-pink-500/10 text-pink-400 border-pink-500/20"},
-	{ID: "sbs_dmb", Name: "SBS 고릴라디오M", Broadcaster: "SBS", Category: "음악", Frequency: strPtr("DMB/웹"), Description: "24시간 릴레이 음악 전문 방송", Icon: "headphones", LogoBG: "bg-rose-500/10 text-rose-400 border-rose-500/20"},
-	{ID: "cbs_music", Name: "CBS 음악FM", Broadcaster: "CBS", Category: "음악", Frequency: strPtr("93.9 MHz"), Description: "가장 사랑받는 24시간 가요/팝 음악 라디오", Icon: "music", LogoBG: "bg-purple-500/10 text-purple-400 border-purple-500/20"},
-	{ID: "cbs_standard", Name: "CBS 표준FM", Broadcaster: "CBS", Category: "뉴스/시사", Frequency: strPtr("98.1 MHz"), Description: "김현정의 뉴스쇼, 박재홍의 한판승부", Icon: "mic", LogoBG: "bg-violet-500/10 text-violet-400 border-violet-500/20"},
-	{ID: "ebs_fm", Name: "EBS FM", Broadcaster: "EBS", Category: "교육/어학", Frequency: strPtr("104.5 MHz"), Description: "외국어 학습 및 지식 교양 교육방송", Icon: "book-open", LogoBG: "bg-teal-500/10 text-teal-400 border-teal-500/20"},
-	{ID: "tbs_fm", Name: "TBS FM", Broadcaster: "TBS", Category: "교통/시사", Frequency: strPtr("95.1 MHz"), Description: "서울 수도권 교통정보 및 시민 생활방송", Icon: "navigation", LogoBG: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"},
-	{ID: "tbn_fm", Name: "TBN 한국교통방송", Broadcaster: "TBN", Category: "교통", Frequency: strPtr("전국망"), Description: "전국 실시간 고속도로 및 교통 상황 안내", Icon: "car", LogoBG: "bg-blue-500/10 text-blue-400 border-blue-500/20"},
-	{ID: "gugak_fm", Name: "국악방송", Broadcaster: "기타", Category: "전통음악", Frequency: strPtr("99.1 MHz"), Description: "한국 전통 국악 및 퓨전 국악 문화방송", Icon: "sparkles", LogoBG: "bg-amber-600/10 text-amber-500 border-amber-600/20"},
+	{ID: "kbs_1fm", Name: "KBS 1FM (클래식FM)", Broadcaster: "KBS", Category: "음악", Description: "클래식, 재즈, 국악 전문 음악 라디오", Icon: "music", LogoBG: "bg-amber-500/10 text-amber-400 border-amber-500/20"},
+	{ID: "kbs_2fm", Name: "KBS 2FM (쿨FM)", Broadcaster: "KBS", Category: "대중음악", Description: "대중가요, 예능 및 인기 DJ 프로그램", Icon: "radio", LogoBG: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20"},
+	{ID: "kbs_1radio", Name: "KBS 제1라디오", Broadcaster: "KBS", Category: "뉴스/시사", Description: "실시간 뉴스, 시사, 정보 채널", Icon: "newspaper", LogoBG: "bg-blue-500/10 text-blue-400 border-blue-500/20"},
+	{ID: "kbs_2radio", Name: "KBS 제2라디오 (해피FM)", Broadcaster: "KBS", Category: "종합/가요", Description: "추억의 가요, 올드가요, 편안한 음악", Icon: "smile", LogoBG: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"},
+	{ID: "mbc_fm4u", Name: "MBC FM4U", Broadcaster: "MBC", Category: "대중음악", Description: "배철수의 음악캠프, 정오의 희망곡 등 인기 음악", Icon: "music-2", LogoBG: "bg-indigo-500/10 text-indigo-400 border-indigo-500/20"},
+	{ID: "mbc_sfm", Name: "MBC 표준FM", Broadcaster: "MBC", Category: "뉴스/시사/교양", Description: "시선집중, 싱글벙글쇼, 여성시대", Icon: "radio", LogoBG: "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"},
+	{ID: "mbc_allthat", Name: "MBC 올댓뮤직", Broadcaster: "MBC", Category: "음악", Description: "24시간 논스톱 음악 연속 재생 스트림", Icon: "disc", LogoBG: "bg-sky-500/10 text-sky-400 border-sky-500/20"},
+	{ID: "sbs_powerfm", Name: "SBS 파워FM", Broadcaster: "SBS", Category: "대중음악/예능", Description: "두시탈출 컬투쇼, 영스트리트, 인기 예능", Icon: "radio", LogoBG: "bg-red-500/10 text-red-400 border-red-500/20"},
+	{ID: "sbs_lovefm", Name: "SBS 러브FM", Broadcaster: "SBS", Category: "종합/교양", Description: "시사, 교양, 대중가요 프로그램", Icon: "heart", LogoBG: "bg-pink-500/10 text-pink-400 border-pink-500/20"},
+	{ID: "sbs_dmb", Name: "SBS 고릴라디오M", Broadcaster: "SBS", Category: "음악", Description: "24시간 릴레이 음악 전문 방송", Icon: "headphones", LogoBG: "bg-rose-500/10 text-rose-400 border-rose-500/20"},
+	{ID: "cbs_music", Name: "CBS 음악FM", Broadcaster: "CBS", Category: "음악", Description: "가장 사랑받는 24시간 가요/팝 음악 라디오", Icon: "music", LogoBG: "bg-purple-500/10 text-purple-400 border-purple-500/20"},
+	{ID: "cbs_standard", Name: "CBS 표준FM", Broadcaster: "CBS", Category: "뉴스/시사", Description: "김현정의 뉴스쇼, 박재홍의 한판승부", Icon: "mic", LogoBG: "bg-violet-500/10 text-violet-400 border-violet-500/20"},
+	{ID: "ebs_fm", Name: "EBS FM", Broadcaster: "EBS", Category: "교육/어학", Description: "외국어 학습 및 지식 교양 교육방송", Icon: "book-open", LogoBG: "bg-teal-500/10 text-teal-400 border-teal-500/20"},
+	{ID: "tbs_fm", Name: "TBS FM", Broadcaster: "TBS", Category: "교통/시사", Description: "서울 수도권 교통정보 및 시민 생활방송", Icon: "navigation", LogoBG: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"},
+	{ID: "tbn_fm", Name: "TBN 한국교통방송", Broadcaster: "TBN", Category: "교통", Description: "전국 실시간 고속도로 및 교통 상황 안내", Icon: "car", LogoBG: "bg-blue-500/10 text-blue-400 border-blue-500/20"},
 }
 
 // Manager manages internet radio stream resolution and mpv playback.
@@ -163,7 +160,7 @@ func (m *Manager) ChannelName(channelID string) string {
 	return channelID
 }
 
-// GetChannels returns all 16 radio channels.
+// GetChannels returns all 15 radio channels.
 func (m *Manager) GetChannels() []RadioChannel {
 	out := make([]RadioChannel, len(Channels))
 	copy(out, Channels)
@@ -275,8 +272,6 @@ func (m *Manager) ResolveStreamURL(ctx context.Context, channelID string) string
 		return "https://cdn.tbs.seoul.kr/live/fm_hls/playlist.m3u8"
 	case "tbn_fm":
 		return "http://tbn.hscdn.com/tbn_national_aac.m3u8"
-	case "gugak_fm":
-		return "https://gugakstream.co.kr/gugak_fm_live/myStream/playlist.m3u8"
 	default:
 		return ""
 	}

@@ -3,6 +3,7 @@ package youtube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -212,7 +213,7 @@ func (m *Manager) getEngineVersion(_ context.Context) string {
 	m.mu.Unlock()
 
 	// Decouple from HTTP request ctx so client disconnects never SIGKILL yt-dlp mid-run.
-	res := m.runner.Run(context.Background(), []string{m.GetYtDlpBin(), "--version"}, platform.CmdOptions{Timeout: 15 * time.Second})
+	res := m.runner.Run(context.Background(), []string{m.GetYtDlpBin(), "--version"}, platform.CmdOptions{Timeout: 20 * time.Second})
 	if res.Code == 0 && strings.TrimSpace(res.Stdout) != "" {
 		ver := strings.TrimSpace(res.Stdout)
 		m.mu.Lock()
@@ -230,7 +231,7 @@ func (m *Manager) getEngineVersion(_ context.Context) string {
 
 func (m *Manager) upgradeEngine(ctx context.Context) (bool, string) {
 	bin := m.GetYtDlpBin()
-	res := m.runner.Run(ctx, []string{bin, "-U"}, platform.CmdOptions{Timeout: 60 * time.Second})
+	res := m.runner.Run(ctx, []string{bin, "-U"}, platform.CmdOptions{Timeout: 120 * time.Second})
 	if res.Code == 0 {
 		m.mu.Lock()
 		m.cachedVersion = ""
@@ -505,10 +506,10 @@ func (m *Manager) GetStatus(ctx context.Context) YouTubeStatus {
 }
 
 // Search searches YouTube via yt-dlp flat-playlist tab-delimited output.
-func (m *Manager) Search(ctx context.Context, query string, limit int) []YouTubeSearchResult {
+func (m *Manager) Search(ctx context.Context, query string, limit int) ([]YouTubeSearchResult, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return []YouTubeSearchResult{}
+		return []YouTubeSearchResult{}, nil
 	}
 	if limit < 1 {
 		limit = 1
@@ -516,7 +517,8 @@ func (m *Manager) Search(ctx context.Context, query string, limit int) []YouTube
 		limit = 12
 	}
 
-	searchTarget := fmt.Sprintf("ytsearch%d:%s", limit, q)
+	fetchLimit := limit + 4
+	searchTarget := fmt.Sprintf("ytsearch%d:%s", fetchLimit, q)
 	limitArg := "--flat-playlist"
 	if strings.Contains(q, "youtube.com") || strings.Contains(q, "youtu.be") {
 		searchTarget = q
@@ -530,9 +532,28 @@ func (m *Manager) Search(ctx context.Context, query string, limit int) []YouTube
 		"%(id)s\t%(title)s\t%(uploader)s\t%(duration_string)s\t%(duration)s",
 		searchTarget,
 	}
-	res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 12 * time.Second})
-	if res.Code != 0 || strings.TrimSpace(res.Stdout) == "" {
-		return []YouTubeSearchResult{}
+	res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 30 * time.Second})
+	if res.Code != 0 {
+		m.logger.Warn("youtube search failed", "code", res.Code, "stderr", strings.TrimSpace(res.Stderr))
+		if isTimeoutResult(ctx, res) {
+			return nil, &platform.AppError{
+				Status: http.StatusGatewayTimeout,
+				Code:   "youtube_search_timeout",
+				Detail: "유튜브 검색 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.",
+			}
+		}
+		errMsg := strings.TrimSpace(res.Stderr)
+		if errMsg == "" {
+			errMsg = "응답 없음"
+		}
+		return nil, &platform.AppError{
+			Status: http.StatusBadGateway,
+			Code:   "youtube_search_failed",
+			Detail: fmt.Sprintf("유튜브 검색에 실패했습니다: %s", errMsg),
+		}
+	}
+	if strings.TrimSpace(res.Stdout) == "" {
+		return []YouTubeSearchResult{}, nil
 	}
 
 	results := []YouTubeSearchResult{}
@@ -542,7 +563,7 @@ func (m *Manager) Search(ctx context.Context, query string, limit int) []YouTube
 			continue
 		}
 		vidID := strings.TrimSpace(parts[0])
-		if len(vidID) < 5 {
+		if !youtubeIDRegex.MatchString(vidID) {
 			continue
 		}
 		title := strings.TrimSpace(parts[1])
@@ -569,8 +590,11 @@ func (m *Manager) Search(ctx context.Context, query string, limit int) []YouTube
 			Thumbnail:      fmt.Sprintf("https://i.ytimg.com/vi/%s/mqdefault.jpg", vidID),
 			URL:            fmt.Sprintf("https://www.youtube.com/watch?v=%s", vidID),
 		})
+		if len(results) >= limit {
+			break
+		}
 	}
-	return results
+	return results, nil
 }
 
 type ytdlpInfo struct {
@@ -784,6 +808,10 @@ func (m *Manager) Play(ctx context.Context, rawQuery, reqTitle string) (map[stri
 	}, nil
 }
 
+func isTimeoutResult(ctx context.Context, res platform.CmdResult) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(res.Stderr, "Timeout")
+}
+
 func (m *Manager) extractStreamWithRetry(ctx context.Context, target string, retry int) (ytdlpInfo, error) {
 	args := []string{
 		m.GetYtDlpBin(),
@@ -793,8 +821,15 @@ func (m *Manager) extractStreamWithRetry(ctx context.Context, target string, ret
 		"bestaudio/ba",
 		target,
 	}
-	res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 20 * time.Second})
+	res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 40 * time.Second})
 	if res.Code != 0 || strings.TrimSpace(res.Stdout) == "" {
+		if isTimeoutResult(ctx, res) {
+			return ytdlpInfo{}, &platform.AppError{
+				Status: http.StatusGatewayTimeout,
+				Code:   "youtube_extract_timeout",
+				Detail: "유튜브 오디오 스트림 추출 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.",
+			}
+		}
 		if retry == 0 {
 			if ok, _ := m.upgradeEngine(ctx); ok {
 				return m.extractStreamWithRetry(ctx, target, 1)
@@ -868,7 +903,12 @@ func (m *Manager) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if req.Limit == 0 {
 		req.Limit = 6
 	}
-	platform.WriteJSON(w, http.StatusOK, m.Search(r.Context(), req.Query, req.Limit))
+	results, err := m.Search(r.Context(), req.Query, req.Limit)
+	if err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+	platform.WriteJSON(w, http.StatusOK, results)
 }
 
 func (m *Manager) handlePlay(w http.ResponseWriter, r *http.Request) {

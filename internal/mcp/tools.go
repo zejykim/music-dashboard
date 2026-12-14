@@ -397,7 +397,7 @@ func (m *Manager) toolDefs() []ToolDef {
 				if err != nil {
 					return nil, err
 				}
-				return m.deps.YouTube.Search(ctx, q, limit), nil
+				return m.deps.YouTube.Search(ctx, q, limit)
 			},
 		},
 		{

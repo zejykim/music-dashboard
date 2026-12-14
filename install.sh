@@ -148,28 +148,87 @@ printf '{\n  "mode": "%s"\n}\n' "$SERVER_MODE" > "$MODE_TMP"
 chmod 0600 "$MODE_TMP"
 mv "$MODE_TMP" "${APP_CONF_DIR}/server_mode.json"
 
-# yt-dlp 설치: /tmp 용량 소진 방지를 위해 시스템 python3가 있으면 공식 zipapp 우선 설치, 없으면 standalone 바이너리 폴백
+# yt-dlp 설치: /tmp 용량 소진 및 zipapp .pyc 미캐시 오버헤드 방지를 위해 시스템 python3가 있으면 공식 zipapp을 로컬에 풀어 .pyc 사전 컴파일 후 래퍼 연결, 없으면 standalone 바이너리 폴백
 LOCAL_BIN_DIR="$HOME/.local/bin"
 mkdir -p "$LOCAL_BIN_DIR"
 YTDLP_DEST="${LOCAL_BIN_DIR}/yt-dlp"
+YTDLP_BASE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/music-dashboard"
+YTDLP_APP_DIR="${YTDLP_BASE_DIR}/yt-dlp"
 YTDLP_INSTALLED=0
 
 if command -v python3 >/dev/null 2>&1; then
-    YTDLP_TMP="$(mktemp "${LOCAL_BIN_DIR}/yt-dlp.XXXXXX")"
-    if curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o "$YTDLP_TMP"; then
-        chmod 0755 "$YTDLP_TMP"
-        if "$YTDLP_TMP" --version >/dev/null 2>&1; then
-            mv "$YTDLP_TMP" "$YTDLP_DEST"
-            YTDLP_INSTALLED=1
-            echo "   yt-dlp 공식 zipapp 설치 완료: $YTDLP_DEST ($($YTDLP_DEST --version))"
+    mkdir -p "$YTDLP_BASE_DIR"
+    YTDLP_ZIP_TMP="$(mktemp "${YTDLP_BASE_DIR}/yt-dlp.zip.XXXXXX")"
+    YTDLP_STAGE_DIR="$(mktemp -d "${YTDLP_BASE_DIR}/yt-dlp.stage.XXXXXX")"
+    if curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o "$YTDLP_ZIP_TMP" \
+        && python3 -m zipfile -e "$YTDLP_ZIP_TMP" "$YTDLP_STAGE_DIR"; then
+        python3 -m compileall -q -j 0 -x 'yt_dlp/extractor/(?!(_|common|generic|youtube))' "$YTDLP_STAGE_DIR" >/dev/null 2>&1 || true
+        if YTDLP_VER="$(python3 "$YTDLP_STAGE_DIR" --version 2>/dev/null)" && [ -n "$YTDLP_VER" ]; then
+            YTDLP_OLD_DIR="${YTDLP_BASE_DIR}/yt-dlp.old.$$"
+            rm -rf "$YTDLP_OLD_DIR"
+            if [ -e "$YTDLP_APP_DIR" ]; then
+                mv "$YTDLP_APP_DIR" "$YTDLP_OLD_DIR"
+            fi
+            if mv "$YTDLP_STAGE_DIR" "$YTDLP_APP_DIR"; then
+                rm -rf "$YTDLP_OLD_DIR"
+                YTDLP_WRAPPER_TMP="$(mktemp "${LOCAL_BIN_DIR}/yt-dlp.XXXXXX")"
+                cat <<'EOF' > "$YTDLP_WRAPPER_TMP"
+#!/bin/sh
+set -eu
+BASE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/music-dashboard"
+APP_DIR="${BASE_DIR}/yt-dlp"
+
+case "${1:-}" in
+    -U|--update)
+        mkdir -p "$BASE_DIR"
+        ZIP_TMP="$(mktemp "${BASE_DIR}/yt-dlp.zip.XXXXXX")"
+        STAGE_DIR="$(mktemp -d "${BASE_DIR}/yt-dlp.stage.XXXXXX")"
+        OLD_DIR="${BASE_DIR}/yt-dlp.old.$$"
+        cleanup() {
+            rm -f "$ZIP_TMP"
+            rm -rf "$STAGE_DIR"
+        }
+        trap cleanup EXIT INT TERM
+        curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o "$ZIP_TMP"
+        python3 -m zipfile -e "$ZIP_TMP" "$STAGE_DIR"
+        python3 -m compileall -q -j 0 -x 'yt_dlp/extractor/(?!(_|common|generic|youtube))' "$STAGE_DIR" >/dev/null 2>&1 || true
+        VER="$(python3 "$STAGE_DIR" --version)"
+        rm -rf "$OLD_DIR"
+        if [ -e "$APP_DIR" ]; then
+            mv "$APP_DIR" "$OLD_DIR"
+        fi
+        if ! mv "$STAGE_DIR" "$APP_DIR"; then
+            if [ -e "$OLD_DIR" ] && [ ! -e "$APP_DIR" ]; then
+                mv "$OLD_DIR" "$APP_DIR" || true
+            fi
+            exit 1
+        fi
+        rm -rf "$OLD_DIR"
+        echo "Updated yt-dlp to ${VER}"
+        exit 0
+        ;;
+esac
+
+exec python3 "$APP_DIR" "$@"
+EOF
+                chmod 0755 "$YTDLP_WRAPPER_TMP"
+                mv "$YTDLP_WRAPPER_TMP" "$YTDLP_DEST"
+                YTDLP_INSTALLED=1
+                echo "   yt-dlp 사전 컴파일 패키지 설치 완료: $YTDLP_DEST ($($YTDLP_DEST --version))"
+            else
+                if [ -e "$YTDLP_OLD_DIR" ] && [ ! -e "$YTDLP_APP_DIR" ]; then
+                    mv "$YTDLP_OLD_DIR" "$YTDLP_APP_DIR" || true
+                fi
+                echo "⚠️  yt-dlp 사전 컴파일 디렉터리 배치 실패 — standalone 바이너리로 폴백합니다."
+            fi
         else
             echo "⚠️  yt-dlp 공식 zipapp 실행 검증 실패 — standalone 바이너리로 폴백합니다."
-            rm -f "$YTDLP_TMP"
         fi
     else
-        echo "⚠️  yt-dlp 공식 zipapp 다운로드 실패 — standalone 바이너리로 폴백을 시도합니다."
-        rm -f "$YTDLP_TMP"
+        echo "⚠️  yt-dlp 공식 zipapp 다운로드/압축 해제 실패 — standalone 바이너리로 폴백을 시도합니다."
     fi
+    rm -f "$YTDLP_ZIP_TMP"
+    rm -rf "$YTDLP_STAGE_DIR"
 fi
 
 if [ "$YTDLP_INSTALLED" -eq 0 ]; then

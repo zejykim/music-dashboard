@@ -17,13 +17,17 @@ import (
 )
 
 type fakeYTRunner struct {
-	mu           sync.Mutex
-	calls        [][]string
-	failFirst    bool
-	failVersion  bool
-	versionCalls int
-	extractCalls int
-	holdExtract  chan struct{}
+	mu             sync.Mutex
+	calls          [][]string
+	failFirst      bool
+	failVersion    bool
+	searchStdout   string
+	timeoutSearch  bool
+	timeoutExtract bool
+	versionCalls   int
+	upgradeCalls   int
+	extractCalls   int
+	holdExtract    chan struct{}
 }
 
 func (f *fakeYTRunner) Run(_ context.Context, args []string, _ platform.CmdOptions) platform.CmdResult {
@@ -43,9 +47,22 @@ func (f *fakeYTRunner) Run(_ context.Context, args []string, _ platform.CmdOptio
 		return platform.CmdResult{Code: 0, Stdout: "2026.10.15\n"}
 	}
 	if strings.Contains(joined, " -U") {
+		f.mu.Lock()
+		f.upgradeCalls++
+		f.mu.Unlock()
 		return platform.CmdResult{Code: 0, Stdout: "Updated yt-dlp"}
 	}
 	if strings.Contains(joined, "--print") {
+		f.mu.Lock()
+		timeoutSearch := f.timeoutSearch
+		searchOut := f.searchStdout
+		f.mu.Unlock()
+		if timeoutSearch {
+			return platform.CmdResult{Code: -1, Stderr: "명령어 실행 시간 초과 (Timeout)"}
+		}
+		if searchOut != "" {
+			return platform.CmdResult{Code: 0, Stdout: searchOut}
+		}
 		return platform.CmdResult{
 			Code:   0,
 			Stdout: "dQw4w9WgXcQ\tTest Song\tTest Channel\t03:32\t212\n",
@@ -58,8 +75,12 @@ func (f *fakeYTRunner) Run(_ context.Context, args []string, _ platform.CmdOptio
 		f.mu.Lock()
 		f.extractCalls++
 		n := f.extractCalls
+		timeoutExtract := f.timeoutExtract
 		fail := f.failFirst && n == 1
 		f.mu.Unlock()
+		if timeoutExtract {
+			return platform.CmdResult{Code: -1, Stderr: "명령어 실행 시간 초과 (Timeout)"}
+		}
 		if fail {
 			return platform.CmdResult{Code: 1, Stderr: "HTTP Error 403"}
 		}
@@ -194,5 +215,74 @@ func TestGetEngineVersionFailureCooldownAndSingleFlight(t *testing.T) {
 	wg.Wait()
 	if runner2.versionCalls != 1 {
 		t.Fatalf("expected single-flight version check (1 call), got %d", runner2.versionCalls)
+	}
+}
+
+func TestYouTubeSearchFiltersChannelIDsAndRespectsLimit(t *testing.T) {
+	dir := t.TempDir()
+	runner := &fakeYTRunner{
+		searchStdout: strings.Join([]string{
+			"UC3SyT4_WLHzN7JmHQwKQZww\tOfficial Channel\tIU\tNA\tNA",
+			"6aXfyTDQIno\tValid Song 1\tIU\t03:10\t190",
+			"PL1234567890abcdef\tSome Playlist\tIU\tNA\tNA",
+			"ZS_GsTbibTU\tValid Song 2\tIU\t04:05\t245",
+			"dQw4w9WgXcQ\tValid Song 3\tOther\t03:32\t212",
+		}, "\n"),
+	}
+	mgr := NewManager(config.Config{DataDir: dir, MockMode: true}, runner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/youtube/search", strings.NewReader(`{"query":"IU","limit":2}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var results []YouTubeSearchResult
+	if err := json.NewDecoder(rec.Body).Decode(&results); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d: %+v", len(results), results)
+	}
+	if results[0].ID != "6aXfyTDQIno" || results[1].ID != "ZS_GsTbibTU" {
+		t.Fatalf("unexpected filtered results: %+v", results)
+	}
+}
+
+func TestYouTubeSearchTimeoutReturns504(t *testing.T) {
+	dir := t.TempDir()
+	runner := &fakeYTRunner{timeoutSearch: true}
+	mgr := NewManager(config.Config{DataDir: dir, MockMode: true}, runner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/youtube/search", strings.NewReader(`{"query":"IU","limit":6}`)))
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504 on search timeout, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "유튜브 검색 시간이 초과되었습니다") {
+		t.Fatalf("expected timeout detail, got %s", rec.Body.String())
+	}
+}
+
+func TestYouTubePlayTimeoutReturns504WithoutUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	runner := &fakeYTRunner{timeoutExtract: true}
+	mgr := NewManager(config.Config{DataDir: dir, MockMode: true}, runner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/youtube/play", strings.NewReader(`{"query":"6aXfyTDQIno"}`)))
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504 on extract timeout, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "유튜브 오디오 스트림 추출 시간이 초과되었습니다") {
+		t.Fatalf("expected extract timeout detail, got %s", rec.Body.String())
+	}
+	if runner.upgradeCalls != 0 {
+		t.Fatalf("expected no yt-dlp -U upgrade on timeout, got %d", runner.upgradeCalls)
 	}
 }

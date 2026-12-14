@@ -182,7 +182,9 @@ else
 fi
 
 YTDLP_BIN="$HOME/.local/bin/yt-dlp"
-if [ -e "$YTDLP_BIN" ]; then
+YTDLP_DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/music-dashboard"
+YTDLP_APP_DIR="${YTDLP_DATA_BASE}/yt-dlp"
+if [ -e "$YTDLP_BIN" ] || [ -d "$YTDLP_APP_DIR" ]; then
     if [ "$REMOVE_YTDLP" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
         read -rp "   ${YTDLP_BIN} 도 함께 삭제하시겠습니까? [y/N]: " INPUT_YTDLP
         case "$INPUT_YTDLP" in
@@ -191,7 +193,9 @@ if [ -e "$YTDLP_BIN" ]; then
     fi
     if [ "$REMOVE_YTDLP" -eq 1 ]; then
         rm -f "$YTDLP_BIN"
-        echo "   ${YTDLP_BIN}을 삭제했습니다."
+        rm -rf "$YTDLP_APP_DIR"
+        rmdir "$YTDLP_DATA_BASE" 2>/dev/null || true
+        echo "   ${YTDLP_BIN} 및 yt-dlp 캐시 디렉터리를 삭제했습니다."
     else
         echo "   ${YTDLP_BIN}은 보존했습니다."
     fi

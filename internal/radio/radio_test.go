@@ -20,7 +20,7 @@ func TestRadioChannelsAndMockLifecycle(t *testing.T) {
 	mux := http.NewServeMux()
 	mgr.RegisterRoutes(mux)
 
-	// 16 channels
+	// 15 channels
 	recCh := httptest.NewRecorder()
 	mux.ServeHTTP(recCh, httptest.NewRequest(http.MethodGet, "/api/radio/channels", nil))
 	if recCh.Code != http.StatusOK {
@@ -30,8 +30,23 @@ func TestRadioChannelsAndMockLifecycle(t *testing.T) {
 	if err := json.NewDecoder(recCh.Body).Decode(&chs); err != nil {
 		t.Fatal(err)
 	}
-	if len(chs) != 16 {
-		t.Fatalf("expected 16 radio channels, got %d", len(chs))
+	if len(chs) != 15 {
+		t.Fatalf("expected 15 radio channels, got %d", len(chs))
+	}
+	for _, ch := range chs {
+		if ch.ID == "gugak_fm" {
+			t.Fatalf("expected gugak_fm to be removed")
+		}
+		if ch.Frequency != nil {
+			t.Fatalf("expected nil frequency for channel %s, got %q", ch.ID, *ch.Frequency)
+		}
+	}
+
+	// Removed gugak_fm channel -> 404
+	recGugak := httptest.NewRecorder()
+	mux.ServeHTTP(recGugak, httptest.NewRequest(http.MethodPost, "/api/radio/play", strings.NewReader(`{"channel_id":"gugak_fm"}`)))
+	if recGugak.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed gugak_fm, got %d", recGugak.Code)
 	}
 
 	// Unknown channel -> 404

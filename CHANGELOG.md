@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-14
+
+### Changed
+- **라디오 탭 주파수 표시 제거**: 지역마다 다른 FM 주파수 정보를 라디오 재생 카드와 채널 목록에서 제거했습니다 (`GET /api/radio/channels` 응답에서도 제외).
+- **유튜브 검색·재생 속도 최적화 및 타임아웃 확장**: 설치 시 `yt-dlp`를 로컬에 사전 컴파일(`.pyc`)하여 라즈베리 파이 등 저전력 기기의 실행 속도를 대폭 단축했으며, 검색(30초)·오디오 추출(40초) 타임아웃을 확장하고 실패 시 오류 안내 및 HTTP 상태 코드(`504`/`502`, MCP 오류 응답)를 반환하도록 개선했습니다.
+
+### Removed
+- **국악방송 채널 삭제**: 재생이 불가한 `국악방송`(`gugak_fm`) 채널을 인터넷 라디오 목록에서 제거했습니다(총 15개 채널).
+
+### Fixed
+- **유튜브 검색 결과 채널 혼입 및 타임아웃 불필요 재시도 수정**: 검색 결과에서 영상이 아닌 채널·재생목록 항목을 제외해 유효한 영상만 표시하도록 수정하고, 오디오 추출 시간 초과 시 불필요한 `yt-dlp -U` 자동 업데이트 재시도로 대기 시간이 길어지던 문제를 수정했습니다.
+
 ## [2.1.1] - 2026-12-08
 
 ### Added

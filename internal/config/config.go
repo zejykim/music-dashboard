@@ -12,7 +12,7 @@ import (
 )
 
 // AppVersion is the single source of truth for internal application versioning (without leading "v").
-const AppVersion = "2.1.1"
+const AppVersion = "2.1.2"
 
 // ServerMode defines whether the host allows appliance-wide controls or runs in multi-service shared mode.
 type ServerMode string
