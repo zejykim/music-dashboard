@@ -159,6 +159,39 @@ func (e *Engine) syncWirePlumberSourceProperties(sourceID string, volumePercent 
 	if !ok {
 		return
 	}
+	if sourceID == "dlna" {
+		hasMPDStream := false
+		hasGMRStream := false
+		for _, inp := range activeInputs {
+			if inp.SourceKey != "dlna" {
+				continue
+			}
+			if isMPDInput(inp) {
+				hasMPDStream = true
+			}
+			if isGMediaRenderInput(inp) {
+				hasGMRStream = true
+			}
+		}
+		hasMPDBin := e.hasCmd("mpd") || e.hasCmd("upmpdcli")
+		if !hasMPDBin {
+			if _, err := os.Stat("/usr/bin/mpd"); err == nil {
+				hasMPDBin = true
+			} else if _, err := os.Stat("/usr/bin/upmpdcli"); err == nil {
+				hasMPDBin = true
+			}
+		}
+		hasGMRBin := e.hasCmd("gmediarender")
+		if !hasGMRBin {
+			if _, err := os.Stat("/usr/bin/gmediarender"); err == nil {
+				hasGMRBin = true
+			}
+		}
+		e.updateStreamPropsFile(spec.WirePlumberKey, volumePercent, muted, hasGMRStream || hasGMRBin || (!hasMPDStream && !hasMPDBin))
+		e.updateStreamPropsFile(`Output/Audio:application.name:Music\sPlayer\sDaemon`, volumePercent, muted, hasMPDStream || hasMPDBin)
+		e.updateStreamPropsFile(`Output/Audio:application.name:ALSA\splug-in\s\ompd\c`, volumePercent, muted, false)
+		return
+	}
 	if sourceID != "bluetooth" {
 		e.updateStreamPropsFile(spec.WirePlumberKey, volumePercent, muted, true)
 		return

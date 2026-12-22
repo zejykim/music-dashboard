@@ -1,10 +1,14 @@
 package audio
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -408,4 +412,256 @@ func (f *fakeAudioRunnerWithMPVSink) RunShell(context.Context, string, platform.
 
 func (f *fakeAudioRunnerWithMPVSink) Stream(context.Context, string, platform.CmdOptions, func(string) error) (int, error) {
 	return 0, nil
+}
+
+func startMockMPDServer(t *testing.T, initialState, artist, title string) (string, func() []string, func(string)) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	state := initialState
+	var cmds []string
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = c.Write([]byte("OK MPD 0.23.5\n"))
+				r := bufio.NewReader(c)
+				inList := false
+				var batch []string
+				execCmd := func(line string) {
+					mu.Lock()
+					cmds = append(cmds, line)
+					curState := state
+					switch {
+					case line == "stop":
+						state = "stop"
+					case line == "play":
+						state = "play"
+					case line == "pause 1":
+						state = "pause"
+					}
+					mu.Unlock()
+
+					switch line {
+					case "status":
+						_, _ = c.Write([]byte("state: " + curState + "\n"))
+					case "currentsong":
+						if artist != "" {
+							_, _ = c.Write([]byte("Artist: " + artist + "\n"))
+						}
+						if title != "" {
+							_, _ = c.Write([]byte("Title: " + title + "\n"))
+						}
+					}
+				}
+				for {
+					raw, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line := strings.TrimSpace(raw)
+					if line == "command_list_begin" {
+						inList = true
+						batch = nil
+						continue
+					}
+					if line == "command_list_end" {
+						for _, b := range batch {
+							execCmd(b)
+						}
+						inList = false
+						_, _ = c.Write([]byte("OK\n"))
+						continue
+					}
+					if inList {
+						batch = append(batch, line)
+						continue
+					}
+					execCmd(line)
+					_, _ = c.Write([]byte("OK\n"))
+				}
+			}(conn)
+		}
+	}()
+
+	t.Cleanup(func() { _ = ln.Close() })
+	getCmds := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), cmds...)
+	}
+	setState := func(s string) {
+		mu.Lock()
+		state = s
+		mu.Unlock()
+	}
+	return ln.Addr().String(), getCmds, setState
+}
+
+func TestMPDSourceMatchingLabelsAndWirePlumber(t *testing.T) {
+	cases := []struct {
+		app, media, node string
+		want             string
+	}{
+		{"Music Player Daemon", "", "", "dlna"},
+		{"mpd", "", "", "dlna"},
+		{"ALSA plug-in [mpd]", "", "", "dlna"},
+		{"", "", "mpd.output", "dlna"},
+		{"mpv", "mpv-youtube", "", "mpv"},
+		{"gmediarender", "", "", "dlna"},
+	}
+	for _, tc := range cases {
+		if got := matchSourceKey(tc.app, tc.media, tc.node, "", "", false); got != tc.want {
+			t.Fatalf("matchSourceKey(%q, %q, %q) = %q, want %q", tc.app, tc.media, tc.node, got, tc.want)
+		}
+	}
+
+	items := buildActiveStreams([]SinkInput{
+		{ID: 1, SourceKey: "dlna", AppName: "Music Player Daemon", Corked: false, Audible: true},
+		{ID: 2, SourceKey: "dlna", MediaName: "gmediarender", Corked: false, Audible: true},
+	})
+	if len(items) != 2 {
+		t.Fatalf("expected 2 streams, got %d", len(items))
+	}
+	if items[0].Name != "DLNA / UPnP (upmpdcli / MPD)" {
+		t.Fatalf("unexpected MPD stream label: %q", items[0].Name)
+	}
+	if items[1].Name != "DLNA / UPnP (GMediaRender)" {
+		t.Fatalf("unexpected GMediaRender stream label: %q", items[1].Name)
+	}
+
+	dir := t.TempDir()
+	propsPath := filepath.Join(dir, "stream-properties")
+	if err := os.WriteFile(propsPath, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(config.Config{ConfigDir: dir, MockMode: false}, &fakeAudioRunner{}, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	eng.streamPropsFile = propsPath
+	eng.hasCmd = func(name string) bool { return name == "mpd" || name == "upmpdcli" }
+
+	eng.syncWirePlumberSourceProperties("dlna", 77, false, []SinkInput{
+		{ID: 1, SourceKey: "dlna", AppName: "Music Player Daemon"},
+	})
+	raw, err := os.ReadFile(propsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	if !strings.Contains(content, `Output/Audio:application.name:Music\sPlayer\sDaemon=`) || !strings.Contains(content, `"volume":0.770000`) {
+		t.Fatalf("expected MPD WirePlumber property written, got:\n%s", content)
+	}
+	if strings.Contains(content, `Output/Audio:media.name:gmediarender=`) {
+		t.Fatalf("did not expect gmediarender appended when only MPD is present, got:\n%s", content)
+	}
+}
+
+func TestMPDTransportControlAndFallback(t *testing.T) {
+	addr, getCmds, setState := startMockMPDServer(t, "play", "IU", "Through the Night")
+
+	runner := &fakeAudioRunner{
+		handler: func(cmd string) platform.CmdResult {
+			if cmd == "pactl list sink-inputs" {
+				return platform.CmdResult{
+					Code:   0,
+					Stdout: "Sink Input #7\n\tMute: no\n\tCorked: no\n\tVolume: front-left: 65536 / 100%\n\t\tapplication.name = \"Music Player Daemon\"\n",
+				}
+			}
+			return platform.CmdResult{Code: 0}
+		},
+	}
+	eng := NewEngine(config.Config{ConfigDir: t.TempDir(), MockMode: false}, runner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	eng.mpdAddr = addr
+	eng.mpdAddrExplicit = true
+	eng.hasCmd = func(name string) bool { return name == "mpd" }
+
+	// Playing with track info
+	sources := []AudioSourceInfo{{ID: "dlna", Active: true}}
+	tr := eng.GetTransportStatus(context.Background(), sources)
+	if tr.ActiveSource != "dlna" || tr.State != "playing" || tr.Title != "IU - Through the Night" || !tr.CanPause || !tr.CanStop {
+		t.Fatalf("unexpected MPD playing transport: %+v", tr)
+	}
+
+	// Pause via ControlTransport sends MPD pause 1
+	if _, err := eng.ControlTransport(context.Background(), "pause"); err != nil {
+		t.Fatalf("expected pause ok, got %v", err)
+	}
+
+	// Paused with no active sink-inputs still shows DLNA paused
+	setState("pause")
+	trPaused := eng.GetTransportStatus(context.Background(), nil)
+	if trPaused.ActiveSource != "dlna" || trPaused.State != "paused" || !trPaused.CanPlay || trPaused.CanPause {
+		t.Fatalf("unexpected MPD paused transport: %+v", trPaused)
+	}
+
+	// Play resumes via MPD play
+	if _, err := eng.ControlTransport(context.Background(), "play"); err != nil {
+		t.Fatalf("expected play ok, got %v", err)
+	}
+
+	// stopSourceForSwitch sends MPD stop without restarting gmediarender
+	eng.stopSourceForSwitch(context.Background(), "dlna")
+	cmdsJoined := strings.Join(getCmds(), "|")
+	for _, want := range []string{"pause 1", "play", "stop"} {
+		if !strings.Contains(cmdsJoined, want) {
+			t.Fatalf("expected MPD command %q in %q", want, cmdsJoined)
+		}
+	}
+	runner.mu.Lock()
+	for _, c := range runner.calls {
+		if strings.Contains(c, "restart gmediarender.service") {
+			runner.mu.Unlock()
+			t.Fatalf("did not expect gmediarender restart when MPD stop succeeded: %v", runner.calls)
+		}
+	}
+	runner.mu.Unlock()
+
+	// Fallback when MPD is unreachable: pause -> 400, stop -> restarts active gmediarender.service
+	fallbackRunner := &fakeAudioRunner{
+		handler: func(cmd string) platform.CmdResult {
+			switch cmd {
+			case "pactl list sink-inputs":
+				return platform.CmdResult{
+					Code:   0,
+					Stdout: "Sink Input #8\n\tMute: no\n\tCorked: no\n\tVolume: front-left: 65536 / 100%\n\t\tmedia.name = \"gmediarender\"\n",
+				}
+			case "systemctl --user is-active mpd.service":
+				return platform.CmdResult{Code: 3, Stdout: "inactive\n"}
+			case "systemctl --user is-active gmediarender.service":
+				return platform.CmdResult{Code: 0, Stdout: "active\n"}
+			default:
+				return platform.CmdResult{Code: 0}
+			}
+		},
+	}
+	engUnreach := NewEngine(config.Config{ConfigDir: t.TempDir(), MockMode: false}, fallbackRunner, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	engUnreach.mpdAddr = "127.0.0.1:1"
+	engUnreach.mpdAddrExplicit = false
+	engUnreach.hasCmd = func(string) bool { return false }
+
+	if _, err := engUnreach.ControlTransport(context.Background(), "pause"); err == nil {
+		t.Fatal("expected error on DLNA pause when MPD is unreachable")
+	}
+	if _, err := engUnreach.ControlTransport(context.Background(), "stop"); err != nil {
+		t.Fatalf("expected stop fallback ok, got %v", err)
+	}
+	fallbackRunner.mu.Lock()
+	foundGMR := false
+	for _, c := range fallbackRunner.calls {
+		if c == "systemctl --user restart gmediarender.service" {
+			foundGMR = true
+			break
+		}
+	}
+	fallbackRunner.mu.Unlock()
+	if !foundGMR {
+		t.Fatalf("expected gmediarender restart fallback, got %v", fallbackRunner.calls)
+	}
 }

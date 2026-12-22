@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,8 +122,8 @@ var defaultSources = map[string]SourceSpec{
 		Description:    "UPnP / DLNA 오디오 스트리밍 음량",
 		Icon:           "radio",
 		WirePlumberKey: `Output/Audio:media.name:gmediarender`,
-		AppMatch:       []string{"gmediarender"},
-		MediaMatch:     []string{"gmediarender"},
+		AppMatch:       []string{"gmediarender", "music player daemon"},
+		MediaMatch:     []string{"gmediarender", "music player daemon"},
 		DefaultVolume:  100,
 	},
 	"bluetooth": {
@@ -256,6 +257,8 @@ type Engine struct {
 	streamPropsFile string
 	rateConfPath    string
 	hwParamsGlob    string
+	mpdAddr         string
+	mpdAddrExplicit bool
 	hasCmd          func(string) bool
 
 	crossfadeDuration time.Duration
@@ -312,6 +315,12 @@ func NewEngine(cfg config.Config, runner platform.CmdRunner, logger *slog.Logger
 		rateConf = filepath.Join(home, ".config", "pipewire", "pipewire.conf.d", "10-rate.conf")
 	}
 	setFile := filepath.Join(cfg.ConfigDir, "audio_settings.json")
+	mpdAddr := "127.0.0.1:6600"
+	mpdAddrExplicit := false
+	if envAddr := strings.TrimSpace(os.Getenv("MUSIC_DASHBOARD_MPD_ADDR")); envAddr != "" {
+		mpdAddr = envAddr
+		mpdAddrExplicit = true
+	}
 	return &Engine{
 		cfg:               cfg,
 		runner:            runner,
@@ -322,6 +331,8 @@ func NewEngine(cfg config.Config, runner platform.CmdRunner, logger *slog.Logger
 		streamPropsFile:   streamProps,
 		rateConfPath:      rateConf,
 		hwParamsGlob:      "/proc/asound/card*/pcm*p/sub*/hw_params",
+		mpdAddr:           mpdAddr,
+		mpdAddrExplicit:   mpdAddrExplicit,
 		hasCmd:            defaultHasCmd,
 		crossfadeDuration: DefaultCrossfadeDuration,
 		crossfadeSteps:    DefaultCrossfadeSteps,

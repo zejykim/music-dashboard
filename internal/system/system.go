@@ -106,9 +106,12 @@ type Manager struct {
 	hostnameHelperPath   string
 	deviceNameHelperPath string
 	wifiHelperPath       string
-	gmediarenderUnitPath string
-	shairportConfPath    string
-	bluetoothConfPath    string
+	gmediarenderUnitPath   string
+	upmpdcliUnitPath       string
+	upmpdcliUserConfPath   string
+	upmpdcliSystemConfPath string
+	shairportConfPath      string
+	bluetoothConfPath      string
 	hasCmd               func(string) bool
 	hasWifiHardware      func() bool
 
@@ -150,8 +153,9 @@ func NewManager(
 		hostnameHelperPath:   defaultHostnameHelperPath,
 		deviceNameHelperPath: defaultDeviceNameHelperPath,
 		wifiHelperPath:       defaultWifiHelperPath,
-		shairportConfPath:    "/etc/shairport-sync.conf",
-		bluetoothConfPath:    "/etc/bluetooth/main.conf",
+		shairportConfPath:      "/etc/shairport-sync.conf",
+		bluetoothConfPath:      "/etc/bluetooth/main.conf",
+		upmpdcliSystemConfPath: "/etc/upmpdcli.conf",
 		hasCmd:               defaultHasCmd,
 		hasWifiHardware:      defaultHasWifiHardware,
 		mockSSHActive:        true,
@@ -690,7 +694,21 @@ func (m *Manager) handleHostname(w http.ResponseWriter, r *http.Request) {
 	if rAvahi.Code == 0 && strings.TrimSpace(rAvahi.Stdout) == "active" {
 		restarted = append(restarted, "avahi-daemon")
 	}
-	for _, svc := range []string{"shairport-sync.service", "gmediarender.service"} {
+	if fileExists(m.upmpdcliSystemConfPath) {
+		rUpSys := m.runner.Run(r.Context(), []string{"systemctl", "is-active", "upmpdcli.service"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		if rUpSys.Code == 0 && strings.TrimSpace(rUpSys.Stdout) == "active" {
+			restarted = append(restarted, "upmpdcli.service")
+		}
+	}
+	if _, upUserRestarted, err := m.updateUserUpmpdcliConfig(r.Context(), newHostname); err != nil {
+		m.logger.Warn("failed to update user upmpdcli config on hostname change", "error", err)
+	} else if upUserRestarted && !containsString(restarted, "upmpdcli.service") {
+		restarted = append(restarted, "upmpdcli.service")
+	}
+	for _, svc := range []string{"shairport-sync.service", "gmediarender.service", "upmpdcli.service"} {
+		if svc == "upmpdcli.service" && containsString(restarted, "upmpdcli.service") {
+			continue
+		}
 		rUsr := m.runner.Run(r.Context(), []string{"systemctl", "--user", "is-active", svc}, platform.CmdOptions{})
 		if rUsr.Code == 0 && strings.TrimSpace(rUsr.Stdout) == "active" {
 			rRst := m.runner.Run(r.Context(), []string{"systemctl", "--user", "restart", svc}, platform.CmdOptions{})

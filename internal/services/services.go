@@ -30,14 +30,15 @@ type ServiceInfo struct {
 
 // ServiceSpec defines a managed systemd unit.
 type ServiceSpec struct {
-	ID          string
-	Name        string
-	Description string
-	Scope       string // "user" | "system"
-	Optional    bool
+	ID            string
+	Name          string
+	Description   string
+	Scope         string // "user" | "system"
+	FallbackScope string // optional fallback scope when primary Scope is not-found
+	Optional      bool
 }
 
-// ManagedServices lists all 12 systemd services managed by the dashboard.
+// ManagedServices lists all 14 systemd services managed by the dashboard.
 var ManagedServices = []ServiceSpec{
 	{
 		ID:          "shairport-sync.service",
@@ -56,6 +57,23 @@ var ManagedServices = []ServiceSpec{
 		Name:        "DLNA / UPnP (GMediaRender)",
 		Description: "UPnP / DLNA 오디오 렌더러",
 		Scope:       "user",
+		Optional:    true,
+	},
+	{
+		ID:            "upmpdcli.service",
+		Name:          "DLNA / OpenHome (upmpdcli)",
+		Description:   "UPnP / OpenHome 오디오 렌더러 (MPD 프론트엔드)",
+		Scope:         "user",
+		FallbackScope: "system",
+		Optional:      true,
+	},
+	{
+		ID:            "mpd.service",
+		Name:          "Music Player Daemon (MPD)",
+		Description:   "upmpdcli 연동 오디오 재생 엔진",
+		Scope:         "user",
+		FallbackScope: "system",
+		Optional:      true,
 	},
 	{
 		ID:          "bluealsa-pipewire.service",
@@ -150,6 +168,54 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/services/{service_id}/{action}", m.handleControl)
 }
 
+func (m *Manager) queryUnitState(ctx context.Context, serviceID, scope string) (loadState, activeState, subState, enabledState string) {
+	var args []string
+	if scope == "user" {
+		args = []string{"systemctl", "--user", "show", serviceID, "--property=LoadState,ActiveState,SubState,UnitFileState"}
+	} else {
+		args = []string{"systemctl", "show", serviceID, "--property=LoadState,ActiveState,SubState,UnitFileState"}
+	}
+	res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 5 * time.Second})
+
+	loadState = "unknown"
+	activeState = "unknown"
+	subState = "unknown"
+	enabledState = "unknown"
+
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if strings.HasPrefix(line, "LoadState=") {
+			if v := strings.TrimSpace(strings.TrimPrefix(line, "LoadState=")); v != "" {
+				loadState = v
+			}
+		} else if strings.HasPrefix(line, "ActiveState=") {
+			if v := strings.TrimSpace(strings.TrimPrefix(line, "ActiveState=")); v != "" {
+				activeState = v
+			}
+		} else if strings.HasPrefix(line, "SubState=") {
+			if v := strings.TrimSpace(strings.TrimPrefix(line, "SubState=")); v != "" {
+				subState = v
+			}
+		} else if strings.HasPrefix(line, "UnitFileState=") {
+			if v := strings.TrimSpace(strings.TrimPrefix(line, "UnitFileState=")); v != "" {
+				enabledState = v
+			}
+		}
+	}
+	return loadState, activeState, subState, enabledState
+}
+
+func (m *Manager) resolveScope(ctx context.Context, spec ServiceSpec) (scope, loadState, activeState, subState, enabledState string) {
+	scope = spec.Scope
+	loadState, activeState, subState, enabledState = m.queryUnitState(ctx, spec.ID, spec.Scope)
+	if (loadState == "not-found" || loadState == "unknown") && spec.FallbackScope != "" {
+		fbLoad, fbActive, fbSub, fbEnabled := m.queryUnitState(ctx, spec.ID, spec.FallbackScope)
+		if fbLoad != "not-found" && fbLoad != "unknown" {
+			return spec.FallbackScope, fbLoad, fbActive, fbSub, fbEnabled
+		}
+	}
+	return scope, loadState, activeState, subState, enabledState
+}
+
 // List returns status information for all available managed services.
 func (m *Manager) List(ctx context.Context) []ServiceInfo {
 	if m.cfg.MockMode {
@@ -177,38 +243,7 @@ func (m *Manager) List(ctx context.Context) []ServiceInfo {
 		wg.Add(1)
 		go func(idx int, s ServiceSpec) {
 			defer wg.Done()
-			var args []string
-			if s.Scope == "user" {
-				args = []string{"systemctl", "--user", "show", s.ID, "--property=LoadState,ActiveState,SubState,UnitFileState"}
-			} else {
-				args = []string{"systemctl", "show", s.ID, "--property=LoadState,ActiveState,SubState,UnitFileState"}
-			}
-			res := m.runner.Run(ctx, args, platform.CmdOptions{Timeout: 5 * time.Second})
-
-			loadState := "unknown"
-			activeState := "unknown"
-			subState := "unknown"
-			enabledState := "unknown"
-
-			for _, line := range strings.Split(res.Stdout, "\n") {
-				if strings.HasPrefix(line, "LoadState=") {
-					if v := strings.TrimSpace(strings.TrimPrefix(line, "LoadState=")); v != "" {
-						loadState = v
-					}
-				} else if strings.HasPrefix(line, "ActiveState=") {
-					if v := strings.TrimSpace(strings.TrimPrefix(line, "ActiveState=")); v != "" {
-						activeState = v
-					}
-				} else if strings.HasPrefix(line, "SubState=") {
-					if v := strings.TrimSpace(strings.TrimPrefix(line, "SubState=")); v != "" {
-						subState = v
-					}
-				} else if strings.HasPrefix(line, "UnitFileState=") {
-					if v := strings.TrimSpace(strings.TrimPrefix(line, "UnitFileState=")); v != "" {
-						enabledState = v
-					}
-				}
-			}
+			resolvedScope, loadState, activeState, subState, enabledState := m.resolveScope(ctx, s)
 
 			if s.Optional && loadState == "not-found" {
 				return
@@ -218,7 +253,7 @@ func (m *Manager) List(ctx context.Context) []ServiceInfo {
 				ID:           s.ID,
 				Name:         s.Name,
 				Description:  s.Description,
-				Scope:        s.Scope,
+				Scope:        resolvedScope,
 				ActiveState:  activeState,
 				SubState:     subState,
 				EnabledState: enabledState,
@@ -263,7 +298,11 @@ func (m *Manager) Control(ctx context.Context, serviceID, action string) (map[st
 	if !ok {
 		return nil, platform.ErrNotFound("관리 대상 서비스가 아닙니다.")
 	}
-	if matched.Scope == "system" && !m.cfg.Capabilities.Allowed(config.CapSystemServicesControl) {
+	effectiveScope := matched.Scope
+	if !m.cfg.MockMode && matched.FallbackScope != "" {
+		effectiveScope, _, _, _, _ = m.resolveScope(ctx, matched)
+	}
+	if effectiveScope == "system" && !m.cfg.Capabilities.Allowed(config.CapSystemServicesControl) {
 		return nil, platform.ErrFeatureDisabled()
 	}
 
@@ -277,7 +316,7 @@ func (m *Manager) Control(ctx context.Context, serviceID, action string) (map[st
 	}
 
 	var args []string
-	if matched.Scope == "user" {
+	if effectiveScope == "user" {
 		args = []string{"systemctl", "--user", action, serviceID}
 	} else {
 		args = []string{"sudo", "systemctl", action, serviceID}
@@ -325,7 +364,11 @@ func (m *Manager) handleControl(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, platform.ErrNotFound("관리 대상 서비스가 아닙니다."))
 		return
 	}
-	if matched.Scope == "system" && !m.cfg.Capabilities.Allowed(config.CapSystemServicesControl) {
+	effectiveScope := matched.Scope
+	if !m.cfg.MockMode && matched.FallbackScope != "" {
+		effectiveScope, _, _, _, _ = m.resolveScope(r.Context(), matched)
+	}
+	if effectiveScope == "system" && !m.cfg.Capabilities.Allowed(config.CapSystemServicesControl) {
 		platform.WriteError(w, platform.ErrFeatureDisabled())
 		return
 	}

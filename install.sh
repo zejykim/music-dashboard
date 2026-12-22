@@ -11,6 +11,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURRENT_USER="$(whoami)"
 SERVER_MODE="${SERVER_MODE:-}"
+INSTALL_DIR="${INSTALL_DIR:-/srv/music-dashboard}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -26,13 +27,26 @@ while [ $# -gt 0 ]; do
             SERVER_MODE="${1#*=}"
             shift
             ;;
+        --install-dir)
+            if [ -z "${2:-}" ]; then
+                echo "❌ --install-dir 옵션에는 설치 경로가 필요합니다." >&2
+                exit 1
+            fi
+            INSTALL_DIR="$2"
+            shift 2
+            ;;
+        --install-dir=*)
+            INSTALL_DIR="${1#*=}"
+            shift
+            ;;
         -h|--help)
             cat <<'USAGE'
-사용법: ./install.sh [--mode dedicated|shared]
+사용법: ./install.sh [--mode dedicated|shared] [--install-dir <경로>]
 
 옵션:
-  --mode dedicated   전용 오디오 기기 모드 (기본값: 전원/호스트명/SSH/APT/USB 마운트/시스템 서비스/Nginx 80포트 포함)
-  --mode shared      공용 서버 모드 (유저 공간 서비스/오디오·미디어 제어만 허용, 호스트 전역 제어 및 포트80 변경 안 함)
+  --mode dedicated      전용 오디오 기기 모드 (기본값: 전원/호스트명/SSH/APT/USB 마운트/시스템 서비스/Nginx 80포트 포함)
+  --mode shared         공용 서버 모드 (유저 공간 서비스/오디오·미디어 제어만 허용, 호스트 전역 제어 및 포트80 변경 안 함)
+  --install-dir <경로>  실행 파일 및 런타임 데이터 설치 경로 (기본값: /srv/music-dashboard)
 USAGE
             exit 0
             ;;
@@ -42,6 +56,18 @@ USAGE
             ;;
     esac
 done
+
+INSTALL_DIR="${INSTALL_DIR%/}"
+if [ -z "$INSTALL_DIR" ]; then
+    echo "❌ 유효하지 않은 --install-dir 값입니다 (루트 '/' 또는 빈 경로 불가)." >&2
+    exit 1
+fi
+
+SERVICE_DIR="$HOME/.config/systemd/user"
+PREV_DIR=""
+if [ -f "$SERVICE_DIR/music-dashboard.service" ]; then
+    PREV_DIR="$(awk -F= '/^WorkingDirectory=/{print substr($0, index($0,$2)); exit}' "$SERVICE_DIR/music-dashboard.service" 2>/dev/null | sed 's:/*$::' || true)"
+fi
 
 if [ -z "$SERVER_MODE" ] && [ -t 0 ]; then
     echo "🖥️  서버 운영 모드를 선택하세요:"
@@ -122,22 +148,82 @@ case "$ARCH_RAW" in
 esac
 
 cd "$SCRIPT_DIR"
+if [ -d "$INSTALL_DIR" ] && [ -w "$INSTALL_DIR" ]; then
+    mkdir -p "$INSTALL_DIR/data"
+elif [ -w "$(dirname "$INSTALL_DIR")" ]; then
+    mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/data"
+else
+    if ! sudo install -d -o "$CURRENT_USER" -g "$CURRENT_USER" "$INSTALL_DIR" "$INSTALL_DIR/data"; then
+        echo "❌ 설치 디렉터리($INSTALL_DIR)를 생성할 수 없습니다 (sudo 권한 없음)." >&2
+        echo "   권한이 없는 환경에서는 --install-dir \"\$HOME/.local/share/music-dashboard\" 옵션을 사용하세요." >&2
+        exit 1
+    fi
+fi
+if [ ! -w "$INSTALL_DIR" ] || [ ! -w "$INSTALL_DIR/data" ]; then
+    if ! sudo chown "$CURRENT_USER:$CURRENT_USER" "$INSTALL_DIR" "$INSTALL_DIR/data"; then
+        echo "❌ 설치 디렉터리($INSTALL_DIR)에 쓰기 권한이 없습니다." >&2
+        exit 1
+    fi
+fi
+
 BUNDLED_BIN="$SCRIPT_DIR/dist/music-dashboard-linux-${GO_ARCH}"
-TARGET_BIN="$SCRIPT_DIR/music-dashboard"
+SRC_BIN="$SCRIPT_DIR/music-dashboard"
+TARGET_BIN="$INSTALL_DIR/music-dashboard"
+STAGE_BIN=""
 if [ -f "$BUNDLED_BIN" ]; then
-    install -m 0755 "$BUNDLED_BIN" "$TARGET_BIN"
+    STAGE_BIN="$(mktemp "${INSTALL_DIR}/.music-dashboard.bin.XXXXXX")"
+    install -m 0755 "$BUNDLED_BIN" "$STAGE_BIN"
+    mv -f "$STAGE_BIN" "$TARGET_BIN"
 elif command -v go >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/go.mod" ]; then
     echo "   Go 툴체인으로 정적 바이너리를 빌드합니다 (GOOS=linux GOARCH=${GO_ARCH})..."
-    BUILD_TMP="$(mktemp "${SCRIPT_DIR}/.music-dashboard.build.XXXXXX")"
-    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" go build -trimpath -ldflags="-s -w" -o "$BUILD_TMP" ./cmd/music-dashboard
-    install -m 0755 "$BUILD_TMP" "$TARGET_BIN"
-    rm -f "$BUILD_TMP"
+    STAGE_BIN="$(mktemp "${INSTALL_DIR}/.music-dashboard.build.XXXXXX")"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" go build -trimpath -ldflags="-s -w" -o "$STAGE_BIN" ./cmd/music-dashboard
+    chmod 0755 "$STAGE_BIN"
+    mv -f "$STAGE_BIN" "$TARGET_BIN"
+elif [ -x "$SRC_BIN" ] && [ "$SCRIPT_DIR" != "$INSTALL_DIR" ]; then
+    STAGE_BIN="$(mktemp "${INSTALL_DIR}/.music-dashboard.bin.XXXXXX")"
+    install -m 0755 "$SRC_BIN" "$STAGE_BIN"
+    mv -f "$STAGE_BIN" "$TARGET_BIN"
 elif [ -x "$TARGET_BIN" ]; then
     echo "   기존 실행 파일($TARGET_BIN)을 사용합니다."
 else
     echo "❌ 실행 가능한 music-dashboard 바이너리를 찾을 수 없습니다." >&2
     echo "   dist/music-dashboard-linux-${GO_ARCH} 또는 Go 1.24+ 환경이 필요합니다." >&2
     exit 1
+fi
+
+if [ "$SCRIPT_DIR" != "$INSTALL_DIR" ]; then
+    if [ -f "$SCRIPT_DIR/setup-nginx.sh" ]; then
+        install -m 0755 "$SCRIPT_DIR/setup-nginx.sh" "$INSTALL_DIR/setup-nginx.sh"
+    fi
+    if [ -f "$SCRIPT_DIR/uninstall.sh" ]; then
+        install -m 0755 "$SCRIPT_DIR/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
+    fi
+    if [ -d "$SCRIPT_DIR/nginx" ]; then
+        mkdir -p "$INSTALL_DIR/nginx"
+        cp -a "$SCRIPT_DIR/nginx/." "$INSTALL_DIR/nginx/"
+    fi
+fi
+
+# 기존 설치 경로의 런타임 데이터(data/*)를 비파괴 이관 (대상 파일이 이미 있으면 보존)
+migrate_data_dir() {
+    local src_data="$1"
+    [ -d "$src_data" ] || return 0
+    for item in "$src_data"/*; do
+        [ -f "$item" ] || continue
+        local base
+        base="$(basename "$item")"
+        if [ ! -e "$INSTALL_DIR/data/$base" ]; then
+            cp -p "$item" "$INSTALL_DIR/data/$base"
+            echo "   기존 데이터 이관: $item -> $INSTALL_DIR/data/$base"
+        fi
+    done
+}
+if [ -n "$PREV_DIR" ] && [ "$PREV_DIR" != "$INSTALL_DIR" ]; then
+    migrate_data_dir "$PREV_DIR/data"
+fi
+if [ "$SCRIPT_DIR" != "$INSTALL_DIR" ]; then
+    migrate_data_dir "$SCRIPT_DIR/data"
 fi
 
 # 서버 모드 설정 파일 저장 (~/.config/music-dashboard/server_mode.json)
@@ -279,7 +365,7 @@ EOF
     cat <<EOF > "$SUDOERS_TMP"
 # Music Server Web Dashboard Sudoers Privileges
 Defaults env_keep += "DEBIAN_FRONTEND"
-Cmnd_Alias MUSIC_SVC  = /bin/systemctl start nqptp.service, /bin/systemctl stop nqptp.service, /bin/systemctl restart nqptp.service, /bin/systemctl enable nqptp.service, /bin/systemctl disable nqptp.service, /bin/systemctl start bluetooth.service, /bin/systemctl stop bluetooth.service, /bin/systemctl restart bluetooth.service, /bin/systemctl enable bluetooth.service, /bin/systemctl disable bluetooth.service, /bin/systemctl start bluealsa.service, /bin/systemctl stop bluealsa.service, /bin/systemctl restart bluealsa.service, /bin/systemctl enable bluealsa.service, /bin/systemctl disable bluealsa.service, /bin/systemctl start bt-agent.service, /bin/systemctl stop bt-agent.service, /bin/systemctl restart bt-agent.service, /bin/systemctl enable bt-agent.service, /bin/systemctl disable bt-agent.service, /usr/bin/systemctl start nqptp.service, /usr/bin/systemctl stop nqptp.service, /usr/bin/systemctl restart nqptp.service, /usr/bin/systemctl enable nqptp.service, /usr/bin/systemctl disable nqptp.service, /usr/bin/systemctl start bluetooth.service, /usr/bin/systemctl stop bluetooth.service, /usr/bin/systemctl restart bluetooth.service, /usr/bin/systemctl enable bluetooth.service, /usr/bin/systemctl disable bluetooth.service, /usr/bin/systemctl start bluealsa.service, /usr/bin/systemctl stop bluealsa.service, /usr/bin/systemctl restart bluealsa.service, /usr/bin/systemctl enable bluealsa.service, /usr/bin/systemctl disable bluealsa.service, /usr/bin/systemctl start bt-agent.service, /usr/bin/systemctl stop bt-agent.service, /usr/bin/systemctl restart bt-agent.service, /usr/bin/systemctl enable bt-agent.service, /usr/bin/systemctl disable bt-agent.service
+Cmnd_Alias MUSIC_SVC  = /bin/systemctl start nqptp.service, /bin/systemctl stop nqptp.service, /bin/systemctl restart nqptp.service, /bin/systemctl enable nqptp.service, /bin/systemctl disable nqptp.service, /bin/systemctl start bluetooth.service, /bin/systemctl stop bluetooth.service, /bin/systemctl restart bluetooth.service, /bin/systemctl enable bluetooth.service, /bin/systemctl disable bluetooth.service, /bin/systemctl start bluealsa.service, /bin/systemctl stop bluealsa.service, /bin/systemctl restart bluealsa.service, /bin/systemctl enable bluealsa.service, /bin/systemctl disable bluealsa.service, /bin/systemctl start bt-agent.service, /bin/systemctl stop bt-agent.service, /bin/systemctl restart bt-agent.service, /bin/systemctl enable bt-agent.service, /bin/systemctl disable bt-agent.service, /bin/systemctl start upmpdcli.service, /bin/systemctl stop upmpdcli.service, /bin/systemctl restart upmpdcli.service, /bin/systemctl enable upmpdcli.service, /bin/systemctl disable upmpdcli.service, /bin/systemctl start mpd.service, /bin/systemctl stop mpd.service, /bin/systemctl restart mpd.service, /bin/systemctl enable mpd.service, /bin/systemctl disable mpd.service, /usr/bin/systemctl start nqptp.service, /usr/bin/systemctl stop nqptp.service, /usr/bin/systemctl restart nqptp.service, /usr/bin/systemctl enable nqptp.service, /usr/bin/systemctl disable nqptp.service, /usr/bin/systemctl start bluetooth.service, /usr/bin/systemctl stop bluetooth.service, /usr/bin/systemctl restart bluetooth.service, /usr/bin/systemctl enable bluetooth.service, /usr/bin/systemctl disable bluetooth.service, /usr/bin/systemctl start bluealsa.service, /usr/bin/systemctl stop bluealsa.service, /usr/bin/systemctl restart bluealsa.service, /usr/bin/systemctl enable bluealsa.service, /usr/bin/systemctl disable bluealsa.service, /usr/bin/systemctl start bt-agent.service, /usr/bin/systemctl stop bt-agent.service, /usr/bin/systemctl restart bt-agent.service, /usr/bin/systemctl enable bt-agent.service, /usr/bin/systemctl disable bt-agent.service, /usr/bin/systemctl start upmpdcli.service, /usr/bin/systemctl stop upmpdcli.service, /usr/bin/systemctl restart upmpdcli.service, /usr/bin/systemctl enable upmpdcli.service, /usr/bin/systemctl disable upmpdcli.service, /usr/bin/systemctl start mpd.service, /usr/bin/systemctl stop mpd.service, /usr/bin/systemctl restart mpd.service, /usr/bin/systemctl enable mpd.service, /usr/bin/systemctl disable mpd.service
 Cmnd_Alias MUSIC_APT  = /usr/bin/apt-get update, /usr/bin/apt-get -y -o * upgrade, /usr/bin/apt-get -y -o * dist-upgrade, /usr/bin/apt-get clean
 Cmnd_Alias MUSIC_PWR  = /sbin/reboot, /usr/sbin/reboot, /sbin/poweroff, /usr/sbin/poweroff
 Cmnd_Alias MUSIC_BT   = /usr/bin/l2ping -c 1 -t 1 *, /usr/sbin/l2ping -c 1 -t 1 *, /usr/bin/hcitool dc *, /usr/sbin/hcitool dc *
@@ -408,12 +494,16 @@ PartOf=pipewire.service
 Type=simple
 ExecStart=/usr/bin/pipewire -c %h/.config/pipewire/normalizer-filter-chain.conf
 ExecStartPost=/bin/sh -c 'for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do pactl list short sinks | grep -q normalizer_sink && break; sleep 0.2; done; pactl set-default-sink normalizer_sink'
-Restart=on-failure
+Restart=always
 RestartSec=2
 
 [Install]
 WantedBy=default.target
 EOF
+
+if [ -f "$SERVICE_DIR/mono-audio.service" ] && grep -q '^Restart=on-failure$' "$SERVICE_DIR/mono-audio.service"; then
+    sed -i 's/^Restart=on-failure$/Restart=always/' "$SERVICE_DIR/mono-audio.service"
+fi
 
 cat <<EOF > "$SERVICE_DIR/music-dashboard.service"
 [Unit]
@@ -422,8 +512,8 @@ After=network.target pipewire.service sound.target
 
 [Service]
 Type=simple
-WorkingDirectory=$SCRIPT_DIR
-ExecStart=$SCRIPT_DIR/music-dashboard --host 0.0.0.0 --port ${APP_PORT}
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/music-dashboard --host 0.0.0.0 --port ${APP_PORT} --data-dir ${INSTALL_DIR}/data
 Restart=always
 RestartSec=3
 
@@ -431,13 +521,12 @@ RestartSec=3
 WantedBy=default.target
 EOF
 
+WP_CONF_CHANGED=0
 if [ "$SERVER_MODE" = "dedicated" ] && ! systemctl list-unit-files bluealsa.service 2>/dev/null | grep -q bluealsa.service; then
     WP_CONF_DIR="$HOME/.config/wireplumber/wireplumber.conf.d"
     mkdir -p "$WP_CONF_DIR"
-    if [ -f "$WP_CONF_DIR/51-bluez-receiver.conf" ] && [ ! -f "$WP_CONF_DIR/51-bluez-receiver.conf.bak" ]; then
-        cp "$WP_CONF_DIR/51-bluez-receiver.conf" "$WP_CONF_DIR/51-bluez-receiver.conf.bak"
-    fi
-    cat <<'EOF' > "$WP_CONF_DIR/51-bluez-receiver.conf"
+    WP_BLUEZ_TMP="$(mktemp "${WP_CONF_DIR}/51-bluez-receiver.conf.XXXXXX")"
+    cat <<'EOF' > "$WP_BLUEZ_TMP"
 wireplumber.profiles = {
   main = {
     monitor.bluez.seat-monitoring = disabled
@@ -450,13 +539,43 @@ monitor.bluez.properties = {
   bluez5.enable-msbc = false
 }
 EOF
+    if [ ! -f "$WP_CONF_DIR/51-bluez-receiver.conf" ] || ! cmp -s "$WP_BLUEZ_TMP" "$WP_CONF_DIR/51-bluez-receiver.conf"; then
+        if [ -f "$WP_CONF_DIR/51-bluez-receiver.conf" ] && [ ! -f "$WP_CONF_DIR/51-bluez-receiver.conf.bak" ]; then
+            cp "$WP_CONF_DIR/51-bluez-receiver.conf" "$WP_CONF_DIR/51-bluez-receiver.conf.bak"
+        fi
+        chmod 0644 "$WP_BLUEZ_TMP"
+        mv -f "$WP_BLUEZ_TMP" "$WP_CONF_DIR/51-bluez-receiver.conf"
+        WP_CONF_CHANGED=1
+    else
+        rm -f "$WP_BLUEZ_TMP"
+    fi
+fi
+
+NORM_WANT_ON=0
+if systemctl --user is-active --quiet normalizer-audio.service 2>/dev/null || systemctl --user is-enabled --quiet normalizer-audio.service 2>/dev/null; then
+    NORM_WANT_ON=1
+fi
+MONO_WANT_ON=0
+if systemctl --user is-active --quiet mono-audio.service 2>/dev/null || systemctl --user is-enabled --quiet mono-audio.service 2>/dev/null; then
+    MONO_WANT_ON=1
 fi
 
 systemctl --user daemon-reload
 systemctl --user enable music-dashboard.service
 systemctl --user restart music-dashboard.service
-if systemctl --user is-active --quiet wireplumber.service 2>/dev/null; then
+if [ "$WP_CONF_CHANGED" -eq 1 ] && systemctl --user is-active --quiet wireplumber.service 2>/dev/null; then
     systemctl --user restart wireplumber.service || true
+    sleep 1
+fi
+if [ "$NORM_WANT_ON" -eq 1 ] && { [ "$WP_CONF_CHANGED" -eq 1 ] || ! systemctl --user is-active --quiet normalizer-audio.service 2>/dev/null; }; then
+    systemctl --user restart normalizer-audio.service || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        pactl list short sinks 2>/dev/null | grep -q normalizer_sink && break
+        sleep 0.2
+    done
+fi
+if [ "$MONO_WANT_ON" -eq 1 ] && { [ "$WP_CONF_CHANGED" -eq 1 ] || ! systemctl --user is-active --quiet mono-audio.service 2>/dev/null; }; then
+    systemctl --user restart mono-audio.service || true
 fi
 
 # 로그인 없이도 사용자 서비스가 계속 실행되도록 lingering 활성화
@@ -478,16 +597,20 @@ if [ "$SERVER_MODE" = "dedicated" ]; then
     SETUP_NGINX="${SETUP_NGINX:-yes}"
 
     if [ "$SETUP_NGINX" = "yes" ]; then
-        chmod +x "$SCRIPT_DIR/setup-nginx.sh"
-        APP_PORT="$APP_PORT" "$SCRIPT_DIR/setup-nginx.sh"
+        NGINX_SCRIPT="$INSTALL_DIR/setup-nginx.sh"
+        if [ ! -f "$NGINX_SCRIPT" ]; then
+            NGINX_SCRIPT="$SCRIPT_DIR/setup-nginx.sh"
+        fi
+        chmod +x "$NGINX_SCRIPT"
+        APP_PORT="$APP_PORT" "$NGINX_SCRIPT"
     else
         echo "   Nginx 설정을 건너뛰었습니다."
     fi
 else
     echo "   공용 서버 모드(shared)에서는 기존 Nginx 80포트를 자동으로 수정하지 않습니다."
     echo "   아래 제공 스니펫을 참고해 기존 Nginx 설정에 연결하세요:"
-    echo "   - 서브도메인 방식: $SCRIPT_DIR/nginx/music-dashboard-shared-subdomain.conf"
-    echo "   - include 스니펫 방식: $SCRIPT_DIR/nginx/music-dashboard-shared-snippet.conf"
+    echo "   - 서브도메인 방식: $INSTALL_DIR/nginx/music-dashboard-shared-subdomain.conf"
+    echo "   - include 스니펫 방식: $INSTALL_DIR/nginx/music-dashboard-shared-snippet.conf"
     echo "   적용 명령 예시: sudo nginx -t && sudo systemctl reload nginx"
 fi
 
@@ -495,5 +618,9 @@ echo ""
 echo "=============================================================================="
 echo "🎉 [6/6] 설치가 성공적으로 완료되었습니다! (모드: ${SERVER_MODE})"
 IP_ADDR=$(hostname -I | awk '{print $1}')
+echo "📁 설치 경로: ${INSTALL_DIR}"
 echo "👉 대시보드 직접 접속: http://${IP_ADDR}:${APP_PORT}"
+if [ "$SCRIPT_DIR" != "$INSTALL_DIR" ]; then
+    echo "🧹 소스/압축 해제 폴더(${SCRIPT_DIR})는 이제 삭제해도 서비스가 정상 동작합니다."
+fi
 echo "=============================================================================="

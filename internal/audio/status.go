@@ -162,6 +162,9 @@ func matchSourceKey(appName, mediaName, nodeName, deviceAPI, factoryName string,
 			}
 		}
 	}
+	if isMPDProperties(appName, mediaName, nodeName) {
+		return "dlna"
+	}
 	if (isBluez5 || strings.Contains(factoryLow, "bluez5")) && !strings.Contains(nodeLow, "bluez_output") {
 		return "bluetooth"
 	}
@@ -422,7 +425,16 @@ func buildActiveStreams(activeInputs []SinkInput) []ActiveStreamInfo {
 			continue
 		}
 		name := ""
-		if lbl, ok := labels[inp.SourceKey]; ok {
+		if inp.SourceKey == "dlna" {
+			switch {
+			case isMPDInput(inp):
+				name = "DLNA / UPnP (upmpdcli / MPD)"
+			case isGMediaRenderInput(inp):
+				name = "DLNA / UPnP (GMediaRender)"
+			default:
+				name = "DLNA / UPnP"
+			}
+		} else if lbl, ok := labels[inp.SourceKey]; ok {
 			name = lbl
 		} else if inp.SourceKey == "mpv" {
 			name = inp.MediaName

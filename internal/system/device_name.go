@@ -228,6 +228,232 @@ func (m *Manager) updateGMediaRenderUnit(ctx context.Context, newName string) (u
 	return updated, restarted, nil
 }
 
+func extractUpmpdcliConfigPath(unitContent, homeDir string) string {
+	for _, rawLine := range strings.Split(unitContent, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if !strings.HasPrefix(line, "ExecStart=") {
+			continue
+		}
+		cmdPart := strings.TrimSpace(strings.TrimPrefix(line, "ExecStart="))
+		if cmdPart == "" {
+			continue
+		}
+		var tokens []string
+		i, n := 0, len(cmdPart)
+		for i < n {
+			for i < n && (cmdPart[i] == ' ' || cmdPart[i] == '\t') {
+				i++
+			}
+			if i >= n {
+				break
+			}
+			var b strings.Builder
+			var quote byte
+			for i < n {
+				c := cmdPart[i]
+				if quote != 0 {
+					if c == quote {
+						quote = 0
+					} else {
+						b.WriteByte(c)
+					}
+					i++
+					continue
+				}
+				if c == '"' || c == '\'' {
+					quote = c
+					i++
+					continue
+				}
+				if c == ' ' || c == '\t' {
+					break
+				}
+				b.WriteByte(c)
+				i++
+			}
+			tokens = append(tokens, b.String())
+		}
+		for idx := 0; idx < len(tokens); idx++ {
+			tok := tokens[idx]
+			val := ""
+			switch {
+			case (tok == "-c" || tok == "--config") && idx+1 < len(tokens):
+				val = tokens[idx+1]
+			case strings.HasPrefix(tok, "-c="):
+				val = strings.TrimPrefix(tok, "-c=")
+			case strings.HasPrefix(tok, "--config="):
+				val = strings.TrimPrefix(tok, "--config=")
+			}
+			if val != "" {
+				if homeDir != "" {
+					val = strings.ReplaceAll(val, "%h", homeDir)
+				}
+				return strings.TrimSpace(val)
+			}
+		}
+	}
+	return ""
+}
+
+func (m *Manager) resolveUpmpdcliUserConfPath() string {
+	if strings.TrimSpace(m.upmpdcliUserConfPath) != "" {
+		return m.upmpdcliUserConfPath
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	unitPath := strings.TrimSpace(m.upmpdcliUnitPath)
+	if unitPath == "" && home != "" {
+		unitPath = filepath.Join(home, ".config", "systemd", "user", "upmpdcli.service")
+	}
+	if unitPath != "" {
+		if raw, rErr := os.ReadFile(unitPath); rErr == nil {
+			if cfgPath := extractUpmpdcliConfigPath(string(raw), home); cfgPath != "" && cfgPath != m.upmpdcliSystemConfPath {
+				return cfgPath
+			}
+		}
+	}
+	if home == "" {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(home, ".config", "upmpdcli.conf"),
+		filepath.Join(home, ".config", "upmpdcli", "upmpdcli.conf"),
+	}
+	for _, cand := range candidates {
+		if fileExists(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
+func replaceUpmpdcliConfNames(content, newName string) (string, bool) {
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	hasTrailingNewline := strings.HasSuffix(content, "\n")
+
+	rawLines := strings.Split(content, "\n")
+	if hasTrailingNewline && len(rawLines) > 0 {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+	lines := make([]string, len(rawLines))
+	for i, l := range rawLines {
+		lines[i] = strings.TrimSuffix(l, "\r")
+	}
+
+	targetKeys := []string{"friendlyname", "avfriendlyname", "ohproductroom"}
+	activeIdx := make(map[string]int, len(targetKeys))
+	commentIdx := make(map[string]int, len(targetKeys))
+	skip := make([]bool, len(lines))
+
+	isTarget := func(k string) bool {
+		for _, tk := range targetKeys {
+			if k == tk {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Pass 1: locate first active line, mark duplicate active lines, and record first commented template line per key.
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			inner := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			if eq := strings.IndexByte(inner, '='); eq > 0 {
+				key := strings.ToLower(strings.TrimSpace(inner[:eq]))
+				if isTarget(key) {
+					if _, exists := commentIdx[key]; !exists {
+						commentIdx[key] = i
+					}
+				}
+			}
+			continue
+		}
+		if eq := strings.IndexByte(trimmed, '='); eq > 0 {
+			key := strings.ToLower(strings.TrimSpace(trimmed[:eq]))
+			if isTarget(key) {
+				if _, exists := activeIdx[key]; !exists {
+					activeIdx[key] = i
+				} else {
+					skip[i] = true
+				}
+			}
+		}
+	}
+
+	// Pass 2: replace active line, else commented template line, else append at end.
+	var toAppend []string
+	for _, key := range targetKeys {
+		replacement := fmt.Sprintf("%s = %s", key, newName)
+		if idx, ok := activeIdx[key]; ok {
+			lines[idx] = replacement
+		} else if idx, ok := commentIdx[key]; ok {
+			lines[idx] = replacement
+		} else {
+			toAppend = append(toAppend, replacement)
+		}
+	}
+
+	out := make([]string, 0, len(lines)+len(toAppend))
+	for i, line := range lines {
+		if skip[i] {
+			continue
+		}
+		out = append(out, line)
+	}
+	out = append(out, toAppend...)
+
+	next := strings.Join(out, newline)
+	if hasTrailingNewline || len(toAppend) > 0 {
+		next += newline
+	}
+	if next == content {
+		return content, false
+	}
+	return next, true
+}
+
+func (m *Manager) updateUserUpmpdcliConfig(ctx context.Context, newName string) (updated bool, restarted bool, err error) {
+	confPath := m.resolveUpmpdcliUserConfPath()
+	if confPath == "" {
+		return false, false, nil
+	}
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("upmpdcli 설정 읽기 실패: %w", err)
+	}
+	next, changed := replaceUpmpdcliConfNames(string(raw), newName)
+	if changed {
+		if err := platform.WriteFileAtomic(confPath, []byte(next), 0o644); err != nil {
+			return false, false, fmt.Errorf("upmpdcli 설정 저장 실패: %w", err)
+		}
+		updated = true
+	}
+
+	rAct := m.runner.Run(ctx, []string{"systemctl", "--user", "is-active", "upmpdcli.service"}, platform.CmdOptions{Timeout: 3 * time.Second})
+	if rAct.Code == 0 && strings.TrimSpace(rAct.Stdout) == "active" {
+		rRst := m.runner.Run(ctx, []string{"systemctl", "--user", "restart", "upmpdcli.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
+		if rRst.Code == 0 {
+			restarted = true
+		}
+	}
+	return updated, restarted, nil
+}
+
 func fileExists(path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
@@ -303,6 +529,18 @@ func (m *Manager) handleDeviceName(w http.ResponseWriter, r *http.Request) {
 		restartedServices = append(restartedServices, "gmediarender.service")
 	}
 
+	upmpdUpdated, upmpdRestarted, err := m.updateUserUpmpdcliConfig(r.Context(), newName)
+	if err != nil {
+		platform.WriteError(w, platform.ErrInternal(err.Error()))
+		return
+	}
+	if upmpdUpdated {
+		updatedServices = append(updatedServices, "upmpdcli")
+	}
+	if upmpdRestarted {
+		restartedServices = append(restartedServices, "upmpdcli.service")
+	}
+
 	_, helperErr := os.Stat(m.deviceNameHelperPath)
 	if helperErr == nil {
 		encoded := base64.StdEncoding.EncodeToString([]byte(newName))
@@ -325,6 +563,10 @@ func (m *Manager) handleDeviceName(w http.ResponseWriter, r *http.Request) {
 				updatedServices = append(updatedServices, "shairport-sync")
 			case "updated:bluetooth-main.conf":
 				updatedServices = append(updatedServices, "bluetooth")
+			case "updated:upmpdcli.conf":
+				if !containsString(updatedServices, "upmpdcli") {
+					updatedServices = append(updatedServices, "upmpdcli")
+				}
 			default:
 				if strings.HasPrefix(trimmed, "restarted:") {
 					svc := strings.TrimPrefix(trimmed, "restarted:")
@@ -334,7 +576,7 @@ func (m *Manager) handleDeviceName(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	} else if fileExists(m.shairportConfPath) || fileExists(m.bluetoothConfPath) {
+	} else if fileExists(m.shairportConfPath) || fileExists(m.bluetoothConfPath) || fileExists(m.upmpdcliSystemConfPath) {
 		platform.WriteError(w, platform.ErrInternal(
 			"기기 이름 변경 헬퍼(/usr/local/sbin/music-dashboard-set-device-name)가 설치되지 않았습니다. install.sh --mode shared를 다시 실행하세요.",
 		))
@@ -347,6 +589,15 @@ func (m *Manager) handleDeviceName(w http.ResponseWriter, r *http.Request) {
 			rRst := m.runner.Run(r.Context(), []string{"systemctl", "--user", "restart", "shairport-sync.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
 			if rRst.Code == 0 {
 				restartedServices = append(restartedServices, "shairport-sync.service")
+			}
+		}
+	}
+	if !containsString(restartedServices, "upmpdcli.service") {
+		rUsr := m.runner.Run(r.Context(), []string{"systemctl", "--user", "is-active", "upmpdcli.service"}, platform.CmdOptions{Timeout: 3 * time.Second})
+		if rUsr.Code == 0 && strings.TrimSpace(rUsr.Stdout) == "active" {
+			rRst := m.runner.Run(r.Context(), []string{"systemctl", "--user", "restart", "upmpdcli.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
+			if rRst.Code == 0 {
+				restartedServices = append(restartedServices, "upmpdcli.service")
 			}
 		}
 	}

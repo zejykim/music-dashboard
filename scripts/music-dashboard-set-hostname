@@ -15,8 +15,16 @@ fi
 
 OLD_HOST="$(hostname 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
 
+TMP_FILES=()
+cleanup() {
+    for f in "${TMP_FILES[@]:-}"; do
+        [ -n "$f" ] && rm -f "$f"
+    done
+}
+trap cleanup EXIT
+
 TMP_HOSTS="$(mktemp /tmp/music-dashboard-hosts.XXXXXX)"
-trap 'rm -f "$TMP_HOSTS"' EXIT
+TMP_FILES+=("$TMP_HOSTS")
 
 if [ -f /etc/hosts ]; then
     awk -v old_host="$OLD_HOST" -v new_host="$NEW_HOST" '
@@ -50,4 +58,91 @@ hostnamectl set-hostname "$NEW_HOST"
 
 if systemctl is-active --quiet avahi-daemon; then
     systemctl restart avahi-daemon
+fi
+
+UPMPDCLI_CONF="/etc/upmpdcli.conf"
+if [ -f "$UPMPDCLI_CONF" ]; then
+    TMP_UPMPD="$(mktemp /tmp/music-dashboard-upmpdcli.XXXXXX)"
+    TMP_FILES+=("$TMP_UPMPD")
+    export NEW_NAME="$NEW_HOST"
+
+    awk '
+    BEGIN {
+        new_name = ENVIRON["NEW_NAME"]
+        nkeys = 3
+        keys[1] = "friendlyname"
+        keys[2] = "avfriendlyname"
+        keys[3] = "ohproductroom"
+        for (i = 1; i <= nkeys; i++) {
+            is_target[keys[i]] = 1
+        }
+        nlines = 0
+    }
+    function trim(s) {
+        sub(/^[ \t]+/, "", s)
+        sub(/[ \t\r]+$/, "", s)
+        return s
+    }
+    {
+        nlines++
+        line = $0
+        sub(/\r$/, "", line)
+        lines[nlines] = line
+        trimmed = trim(line)
+        if (trimmed == "") next
+        if (trimmed ~ /^#/) {
+            inner = trimmed
+            sub(/^#+/, "", inner)
+            inner = trim(inner)
+            eq = index(inner, "=")
+            if (eq > 1) {
+                k = tolower(trim(substr(inner, 1, eq - 1)))
+                if (is_target[k] && !(k in comment_idx)) {
+                    comment_idx[k] = nlines
+                }
+            }
+            next
+        }
+        eq = index(trimmed, "=")
+        if (eq > 1) {
+            k = tolower(trim(substr(trimmed, 1, eq - 1)))
+            if (is_target[k]) {
+                if (!(k in active_idx)) {
+                    active_idx[k] = nlines
+                } else {
+                    skip[nlines] = 1
+                }
+            }
+        }
+    }
+    END {
+        napp = 0
+        for (i = 1; i <= nkeys; i++) {
+            k = keys[i]
+            rep = k " = " new_name
+            if (k in active_idx) {
+                lines[active_idx[k]] = rep
+            } else if (k in comment_idx) {
+                lines[comment_idx[k]] = rep
+            } else {
+                napp++
+                app[napp] = rep
+            }
+        }
+        for (i = 1; i <= nlines; i++) {
+            if (!skip[i]) print lines[i]
+        }
+        for (i = 1; i <= napp; i++) {
+            print app[i]
+        }
+    }
+    ' "$UPMPDCLI_CONF" > "$TMP_UPMPD"
+
+    chmod --reference="$UPMPDCLI_CONF" "$TMP_UPMPD" 2>/dev/null || chmod 0644 "$TMP_UPMPD"
+    chown --reference="$UPMPDCLI_CONF" "$TMP_UPMPD" 2>/dev/null || chown root:root "$TMP_UPMPD"
+    mv -f "$TMP_UPMPD" "$UPMPDCLI_CONF"
+
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet upmpdcli.service 2>/dev/null; then
+        systemctl restart upmpdcli.service || true
+    fi
 fi

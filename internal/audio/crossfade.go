@@ -229,9 +229,7 @@ func (e *Engine) stopSourceForSwitch(ctx context.Context, sourceID string) {
 			e.runner.Run(ctx, []string{"systemctl", "--user", "restart", "shairport-sync.service"}, platform.CmdOptions{Timeout: 6 * time.Second})
 		}
 	case "dlna":
-		if !e.cfg.MockMode {
-			e.runner.Run(ctx, []string{"systemctl", "--user", "restart", "gmediarender.service"}, platform.CmdOptions{Timeout: 6 * time.Second})
-		}
+		e.stopDLNASource(ctx)
 	case "bluetooth":
 		btInfo := e.findBluezMediaPlayer(ctx)
 		if btInfo != nil && btInfo.Controllable {

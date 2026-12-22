@@ -652,7 +652,7 @@ func (m *Manager) toolDefs() []ToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"service_id": map[string]any{"type": "string", "description": "systemd 유닛 이름 (예: shairport-sync.service)"},
+					"service_id": map[string]any{"type": "string", "description": "systemd 유닛 이름 (예: shairport-sync.service, upmpdcli.service, mpd.service)"},
 					"action":     map[string]any{"type": "string", "enum": []string{"start", "stop", "restart", "enable", "disable"}, "description": "실행할 동작"},
 				},
 				"required":             []string{"service_id", "action"},

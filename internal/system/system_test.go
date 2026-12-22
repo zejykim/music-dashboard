@@ -71,8 +71,8 @@ func TestSystemInfoAndLicenses(t *testing.T) {
 	if info.AppVersion != config.AppVersion {
 		t.Fatalf("expected app_version %s, got %s", config.AppVersion, info.AppVersion)
 	}
-	if info.AppVersion != "2.1.2" {
-		t.Fatalf("expected app_version 2.1.2, got %s", info.AppVersion)
+	if info.AppVersion != "2.2.0" {
+		t.Fatalf("expected app_version 2.2.0, got %s", info.AppVersion)
 	}
 	if info.AppIcon != DefaultAppIcon {
 		t.Fatalf("expected default app_icon %q, got %q", DefaultAppIcon, info.AppIcon)
@@ -914,6 +914,8 @@ func TestDeviceNameNonMockUpdatesServices(t *testing.T) {
 				}
 			case cmd == "systemctl --user is-active gmediarender.service":
 				return platform.CmdResult{Code: 0, Stdout: "active\n"}
+			case cmd == "systemctl --user is-active upmpdcli.service":
+				return platform.CmdResult{Code: 0, Stdout: "active\n"}
 			case cmd == "systemctl --user is-active shairport-sync.service":
 				return platform.CmdResult{Code: 0, Stdout: "active\n"}
 			default:
@@ -930,9 +932,14 @@ func TestDeviceNameNonMockUpdatesServices(t *testing.T) {
 
 	mgr := NewManager(cfg, auth, runner, fakeMCPProvider{}, "# lic", logger)
 	mgr.gmediarenderUnitPath = unitPath
+	mgr.upmpdcliUserConfPath = filepath.Join(dir, "upmpdcli.conf")
+	mgr.upmpdcliSystemConfPath = filepath.Join(dir, "missing-upmpdcli.conf")
 	mgr.deviceNameHelperPath = helperPath
 	mgr.shairportConfPath = filepath.Join(dir, "missing-shairport.conf")
 	mgr.bluetoothConfPath = filepath.Join(dir, "missing-bt.conf")
+	if err := os.WriteFile(mgr.upmpdcliUserConfPath, []byte("#friendlyname = Old\n#avfriendlyname = Old-UPnP/AV\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	mux := http.NewServeMux()
 	mgr.RegisterRoutes(mux)
@@ -958,14 +965,181 @@ func TestDeviceNameNonMockUpdatesServices(t *testing.T) {
 		t.Fatalf("helper stdin = %q, want %q", capturedStdin, wantStdin)
 	}
 
+	rawUp, err := os.ReadFile(mgr.upmpdcliUserConfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upStr := string(rawUp)
+	for _, wantLine := range []string{
+		"friendlyname = 거실 스피커",
+		"avfriendlyname = 거실 스피커",
+		"ohproductroom = 거실 스피커",
+	} {
+		if !strings.Contains(upStr, wantLine) {
+			t.Fatalf("expected %q in updated upmpdcli.conf, got:\n%s", wantLine, upStr)
+		}
+	}
+
 	for _, expectedCall := range []string{
 		"systemctl --user daemon-reload",
 		"systemctl --user restart gmediarender.service",
+		"systemctl --user restart upmpdcli.service",
 		"systemctl --user restart shairport-sync.service",
 		"sudo -n " + helperPath,
 	} {
 		if !inner.hasCall(expectedCall) {
 			t.Fatalf("expected runner call %q in %v", expectedCall, inner.calls)
 		}
+	}
+}
+
+func TestReplaceUpmpdcliConfNames(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		newName string
+		want    string
+		changed bool
+	}{
+		{
+			name:    "commented templates uncommented and missing ohproductroom appended",
+			in:      "#friendlyname = UpMpd\n# avfriendlyname = UpMpd-UPnP/AV\n",
+			newName: "musicbox",
+			want:    "friendlyname = musicbox\navfriendlyname = musicbox\nohproductroom = musicbox\n",
+			changed: true,
+		},
+		{
+			name:    "active overrides with suffix replaced",
+			in:      "friendlyname = OldBox\navfriendlyname = OldBox-UPnP/AV\nohproductroom = Main Room\n",
+			newName: "livingroom",
+			want:    "friendlyname = livingroom\navfriendlyname = livingroom\nohproductroom = livingroom\n",
+			changed: true,
+		},
+		{
+			name:    "active takes precedence over earlier comment",
+			in:      "#friendlyname = Default\nfriendlyname = Active\n",
+			newName: "studio",
+			want:    "#friendlyname = Default\nfriendlyname = studio\navfriendlyname = studio\nohproductroom = studio\n",
+			changed: true,
+		},
+		{
+			name:    "duplicate active lines collapsed",
+			in:      "friendlyname = First\nfriendlyname = Second\navfriendlyname = First-av\nohproductroom = Room1\n",
+			newName: "dac",
+			want:    "friendlyname = dac\navfriendlyname = dac\nohproductroom = dac\n",
+			changed: true,
+		},
+		{
+			name:    "already matching returns changed=false",
+			in:      "friendlyname = dac\navfriendlyname = dac\nohproductroom = dac\n",
+			newName: "dac",
+			want:    "friendlyname = dac\navfriendlyname = dac\nohproductroom = dac\n",
+			changed: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed := replaceUpmpdcliConfNames(tc.in, tc.newName)
+			if changed != tc.changed {
+				t.Fatalf("changed = %v, want %v", changed, tc.changed)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtractUpmpdcliConfigPath(t *testing.T) {
+	cases := []struct {
+		unit string
+		home string
+		want string
+	}{
+		{"[Service]\nExecStart=/usr/bin/upmpdcli -c %h/.config/upmpdcli.conf\n", "/home/pi", "/home/pi/.config/upmpdcli.conf"},
+		{"[Service]\nExecStart=/usr/bin/upmpdcli --config=/etc/upmpdcli.conf\n", "/home/pi", "/etc/upmpdcli.conf"},
+		{"[Service]\nExecStart=/usr/bin/upmpdcli --config \"%h/.config/my upmpd.conf\"\n", "/home/pi", "/home/pi/.config/my upmpd.conf"},
+		{"[Service]\nExecStart=/usr/bin/upmpdcli -c=%h/u.conf\n", "/home/pi", "/home/pi/u.conf"},
+		{"[Service]\nExecStart=/usr/bin/upmpdcli\n", "/home/pi", ""},
+	}
+	for _, tc := range cases {
+		if got := extractUpmpdcliConfigPath(tc.unit, tc.home); got != tc.want {
+			t.Fatalf("extractUpmpdcliConfigPath(%q) = %q, want %q", tc.unit, got, tc.want)
+		}
+	}
+}
+
+func TestHostnameNonMockUpdatesUserUpmpdcliConfig(t *testing.T) {
+	dir := t.TempDir()
+	logger := config.SetupLogger("ERROR", &bytes.Buffer{})
+	cfg := config.Config{
+		BaseDir:      dir,
+		ConfigDir:    dir,
+		MockMode:     false,
+		Mode:         config.ModeDedicated,
+		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
+	}
+	auth := platform.NewAuthManagerWithOptions(platform.AuthOptions{
+		ConfigDir:           dir,
+		DisableFailureDelay: true,
+		Logger:              logger,
+	})
+	tok, err := auth.CreateSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	helperPath := filepath.Join(dir, "music-dashboard-set-hostname")
+	if err := os.WriteFile(helperPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userConf := filepath.Join(dir, "upmpdcli.conf")
+	if err := os.WriteFile(userConf, []byte("friendlyname = old\navfriendlyname = old-UPnP/AV\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeSysRunner{
+		handler: func(cmd string) platform.CmdResult {
+			switch cmd {
+			case "systemctl --user is-active upmpdcli.service":
+				return platform.CmdResult{Code: 0, Stdout: "active\n"}
+			default:
+				return platform.CmdResult{Code: 0}
+			}
+		},
+	}
+
+	mgr := NewManager(cfg, auth, runner, fakeMCPProvider{}, "# lic", logger)
+	mgr.hostnameHelperPath = helperPath
+	mgr.upmpdcliUserConfPath = userConf
+	mgr.upmpdcliSystemConfPath = filepath.Join(dir, "missing-upmpdcli.conf")
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/system/hostname", strings.NewReader(`{"hostname":"audiobox"}`))
+	req.Header.Set("X-Admin-Token", tok)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	raw, err := os.ReadFile(userConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		"friendlyname = audiobox",
+		"avfriendlyname = audiobox",
+		"ohproductroom = audiobox",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in updated user upmpdcli.conf, got:\n%s", want, got)
+		}
+	}
+	if !runner.hasCall("systemctl --user restart upmpdcli.service") {
+		t.Fatalf("expected user upmpdcli.service restart, got %v", runner.calls)
 	}
 }

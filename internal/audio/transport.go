@@ -118,12 +118,49 @@ func (e *Engine) GetTransportStatus(ctx context.Context, sources []AudioSourceIn
 
 	// 4. DLNA
 	if findActive("dlna") != nil {
+		if !e.cfg.MockMode && (e.isMPDAvailable() || e.mpdAddrExplicit) {
+			if mpdSt, ok := e.queryMPDStatus(ctx); ok && (mpdSt.State == "play" || mpdSt.State == "pause") {
+				state := "playing"
+				if mpdSt.State == "pause" {
+					state = "paused"
+				}
+				title := mpdSt.DisplayTitle()
+				if title == "" {
+					title = "DLNA 오디오 스트리밍 중"
+				}
+				return TransportStatus{
+					ActiveSource: "dlna",
+					SourceLabel:  "DLNA / UPnP",
+					Title:        title,
+					State:        state,
+					CanPlay:      state == "paused",
+					CanPause:     state == "playing",
+					CanStop:      true,
+				}
+			}
+		}
 		return TransportStatus{
 			ActiveSource: "dlna",
 			SourceLabel:  "DLNA / UPnP",
 			Title:        "DLNA 오디오 스트리밍 중",
 			State:        "playing",
 			CanStop:      true,
+		}
+	} else if !e.cfg.MockMode && e.isMPDAvailable() {
+		if mpdSt, ok := e.queryMPDStatus(ctx); ok && mpdSt.State == "pause" {
+			title := mpdSt.DisplayTitle()
+			if title == "" {
+				title = "DLNA 일시정지됨"
+			}
+			return TransportStatus{
+				ActiveSource: "dlna",
+				SourceLabel:  "DLNA / UPnP",
+				Title:        title,
+				State:        "paused",
+				CanPlay:      true,
+				CanPause:     false,
+				CanStop:      true,
+			}
 		}
 	}
 
@@ -345,11 +382,18 @@ func (e *Engine) ControlTransport(ctx context.Context, rawAction string) (map[st
 
 	case "dlna":
 		if action == "play" || action == "pause" {
+			if !e.cfg.MockMode {
+				mpdCmd := "play"
+				if action == "pause" {
+					mpdCmd = "pause 1"
+				}
+				if e.sendMPDCommand(ctx, mpdCmd) {
+					return map[string]any{"status": "ok", "source": "dlna", "action": action}, nil
+				}
+			}
 			return nil, platform.ErrBadRequest("DLNA는 컨트롤러 앱에서만 재생/일시정지를 제어할 수 있습니다. (중지는 가능)")
 		}
-		if !e.cfg.MockMode {
-			e.runner.Run(ctx, []string{"systemctl", "--user", "restart", "gmediarender.service"}, platform.CmdOptions{Timeout: 6 * time.Second})
-		}
+		e.stopDLNASource(ctx)
 		return map[string]any{"status": "ok", "source": "dlna", "action": "stop"}, nil
 
 	case "linein":

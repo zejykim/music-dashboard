@@ -14,6 +14,7 @@ ASSUME_YES=0
 PURGE_CONFIG=0
 REMOVE_YTDLP=0
 KEEP_NGINX=0
+INSTALL_DIR="${INSTALL_DIR:-}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -33,16 +34,29 @@ while [ $# -gt 0 ]; do
             KEEP_NGINX=1
             shift
             ;;
+        --install-dir)
+            if [ -z "${2:-}" ]; then
+                echo "❌ --install-dir 옵션에는 설치 경로가 필요합니다." >&2
+                exit 1
+            fi
+            INSTALL_DIR="$2"
+            shift 2
+            ;;
+        --install-dir=*)
+            INSTALL_DIR="${1#*=}"
+            shift
+            ;;
         -h|--help)
             cat <<'USAGE'
 사용법: ./uninstall.sh [옵션]
 
 옵션:
-  -y, --yes         확인 프롬프트 없이 기본 제거 절차만 진행 (설정/yt-dlp는 보존)
-  --purge-config    ~/.config/music-dashboard 및 data/ 디렉터리도 함께 삭제
-  --remove-ytdlp    ~/.local/bin/yt-dlp 바이너리도 함께 삭제
-  --keep-nginx      Nginx 사이트 설정(/etc/nginx/sites-*/music-dashboard) 삭제 건너뛰기
-  -h, --help        도움말 출력
+  -y, --yes             확인 프롬프트 없이 기본 제거 절차만 진행 (설정/yt-dlp는 보존)
+  --purge-config        ~/.config/music-dashboard 및 설치 경로의 data/ 디렉터리도 함께 삭제
+  --remove-ytdlp        ~/.local/bin/yt-dlp 바이너리도 함께 삭제
+  --keep-nginx          Nginx 사이트 설정(/etc/nginx/sites-*/music-dashboard) 삭제 건너뛰기
+  --install-dir <경로>  제거할 설치 경로 지정 (미지정 시 systemd 유닛 또는 /srv/music-dashboard 자동 감지)
+  -h, --help            도움말 출력
 USAGE
             exit 0
             ;;
@@ -71,6 +85,17 @@ fi
 
 echo "🛑 [1/5] Systemd 사용자 서비스 중지 및 제거 중..."
 SERVICE_DIR="$HOME/.config/systemd/user"
+if [ -z "$INSTALL_DIR" ] && [ -f "${SERVICE_DIR}/music-dashboard.service" ]; then
+    INSTALL_DIR="$(awk -F= '/^WorkingDirectory=/{print substr($0, index($0,$2)); exit}' "${SERVICE_DIR}/music-dashboard.service" 2>/dev/null | sed 's:/*$::' || true)"
+fi
+if [ -z "$INSTALL_DIR" ]; then
+    if [ -x "/srv/music-dashboard/music-dashboard" ]; then
+        INSTALL_DIR="/srv/music-dashboard"
+    else
+        INSTALL_DIR="$SCRIPT_DIR"
+    fi
+fi
+INSTALL_DIR="${INSTALL_DIR%/}"
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now music-dashboard.service 2>/dev/null || true
     systemctl --user disable --now normalizer-audio.service 2>/dev/null || true
@@ -161,11 +186,15 @@ else
     fi
 fi
 
-echo "🧹 [5/5] 로컬 바이너리 및 선택적 설정/데이터 정리 중..."
-rm -f "${SCRIPT_DIR}/music-dashboard"
+echo "🧹 [5/5] 설치 바이너리 및 선택적 설정/데이터 정리 중 (경로: ${INSTALL_DIR})..."
+rm -f "${INSTALL_DIR}/music-dashboard"
+if [ ! -d "${INSTALL_DIR}/.git" ]; then
+    rm -f "${INSTALL_DIR}/setup-nginx.sh" "${INSTALL_DIR}/uninstall.sh"
+    rm -rf "${INSTALL_DIR}/nginx"
+fi
 
 APP_CONF_DIR="$HOME/.config/music-dashboard"
-APP_DATA_DIR="${SCRIPT_DIR}/data"
+APP_DATA_DIR="${INSTALL_DIR}/data"
 if [ "$PURGE_CONFIG" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
     if [ -d "$APP_CONF_DIR" ] || [ -d "$APP_DATA_DIR" ]; then
         read -rp "   설정(${APP_CONF_DIR}) 및 재생 기록(${APP_DATA_DIR})도 삭제하시겠습니까? [y/N]: " INPUT_PURGE
@@ -179,6 +208,10 @@ if [ "$PURGE_CONFIG" -eq 1 ]; then
     echo "   설정 및 데이터 디렉터리를 삭제했습니다."
 else
     echo "   설정(${APP_CONF_DIR}) 및 데이터(${APP_DATA_DIR})는 보존했습니다."
+fi
+
+if [ ! -d "${INSTALL_DIR}/.git" ] && [ -d "$INSTALL_DIR" ]; then
+    rmdir "$INSTALL_DIR" 2>/dev/null || sudo rmdir "$INSTALL_DIR" 2>/dev/null || true
 fi
 
 YTDLP_BIN="$HOME/.local/bin/yt-dlp"
@@ -205,5 +238,7 @@ echo ""
 echo "=============================================================================="
 echo "✅ Music Dashboard 제거가 완료되었습니다."
 echo "   - 공용 OS 패키지(mpv, swh-plugins, curl, nginx)와 loginctl linger는 유지됩니다."
-echo "   - 프로젝트 폴더 자체를 삭제하려면 다음을 실행하세요: rm -rf \"$SCRIPT_DIR\""
+if [ -d "$INSTALL_DIR" ]; then
+    echo "   - 설치 폴더(${INSTALL_DIR})에 보존된 항목이 남아 있습니다."
+fi
 echo "=============================================================================="

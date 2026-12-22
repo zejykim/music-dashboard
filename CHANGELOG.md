@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-22
+
+### Added
+- **`upmpdcli` + `mpd` (UPnP / OpenHome) 렌더러 지원**: 기존 `gmediarender` 외에 `upmpdcli` + `mpd` 스트림도 `DLNA / UPnP` 입력 소스로 자동 인식하며, MPD 연동 시 통합 재생 컨트롤의 **재생/일시정지/중지 및 현재 곡 제목(`Artist - Title`) 표시**, 크로스페이드 자동 전환, `MUSIC_DASHBOARD_MPD_ADDR` 주소 재정의를 지원합니다.
+- **`upmpdcli.service` / `mpd.service` 자동 스코프 감지 및 관리**: `시스템 서비스` 탭에서 `user` 서비스를 우선 감지하고 미설치 시 `system` 서비스로 자동 폴백해 관리하며(`shared` 모드에서는 `system` 스코프 제어 차단 유지), 미설치 시 자동으로 숨깁니다.
+- **`upmpdcli.conf` 기기 이름·호스트명 동기화 (`-UPnP/AV` 접미사 제거)**: 호스트 이름 변경(`dedicated`) 및 기기 표시 이름 변경(`shared`) 시 유저/시스템 `upmpdcli.conf`의 `friendlyname`, `avfriendlyname`, `ohproductroom`을 동일한 이름으로 직접 지정하고 `upmpdcli.service`를 재시작합니다.
+
+### Changed
+- **기본 설치 경로 `/srv/music-dashboard`로 전환**: `install.sh`가 실행 바이너리, 런타임 `data/`, `setup-nginx.sh`, `uninstall.sh`, `nginx/`를 `/srv/music-dashboard`(`--install-dir` / `INSTALL_DIR`로 변경 가능)에 배치하도록 변경했습니다. 사용자 설정(`~/.config/music-dashboard/`)은 그대로 유지되며 기존 `data/` 파일은 비파괴 자동 이관되고, 설치 후 소스/압축 해제 폴더를 삭제해도 정상 동작합니다. `uninstall.sh`도 `--install-dir` 및 설치 경로 자동 감지를 지원합니다.
+- **DLNA 렌더러 서비스 선택 항목화**: `gmediarender.service`를 선택 서비스(`Optional`)로 전환해 `upmpdcli` + `mpd`만 설치된 환경에서도 목록이 깔끔하게 유지됩니다.
+
+### Fixed
+- **업데이트(`install.sh` 재실행) 중 `Mono` / `노멀라이저` 꺼짐 수정**: `51-bluez-receiver.conf` 내용이 실제로 변경된 경우에만 `wireplumber.service`를 재시작하도록 변경하고, DSP 유닛(`normalizer-audio.service`, `mono-audio.service`)의 `Restart=always` 보강 및 재시작 후 활성·`enabled` 상태였던 DSP 체인의 자동 복구(`normalizer-audio` → `mono-audio`)를 추가했습니다.
+
 ## [2.1.2] - 2026-12-14
 
 ### Changed
