@@ -213,6 +213,8 @@ createApp({
       app_version: '',
       app_icon: 'music',
       app_icon_version: '',
+      midi_dashboard_active: false,
+      midi_dashboard_port: 0,
       wifi_available: false,
       wifi_enabled: false,
       wifi_manageable: false,
@@ -235,6 +237,51 @@ createApp({
       if (!caps || typeof caps[key] !== 'boolean') return true;
       return caps[key];
     };
+
+    // mt32-pipewire (midi-dashboard) 바로가기 URL 조합 (http:80, https:443 포트 생략)
+    const midiDashboardUrl = computed(() => {
+      const port = Number(system.value?.midi_dashboard_port || 0);
+      if (!system.value?.midi_dashboard_active || port <= 0) return '';
+      const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+      const rawHost = window.location.hostname || 'localhost';
+      const host = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+      const omitPort = (proto === 'http:' && port === 80) || (proto === 'https:' && port === 443);
+      return omitPort ? `${proto}//${host}/` : `${proto}//${host}:${port}/`;
+    });
+
+    // 토스트 알림 배너 상태
+    const toast = ref({
+      visible: false,
+      message: '',
+      type: 'info' // 'info' | 'success' | 'warning' | 'error'
+    });
+    let toastTimer = null;
+    const dismissToast = () => {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      toast.value.visible = false;
+    };
+    const showToast = (message, type = 'info', duration = 5000) => {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      toast.value = { visible: true, message: String(message || ''), type };
+      refreshIcons();
+      if (duration > 0) {
+        toastTimer = setTimeout(() => {
+          toast.value.visible = false;
+          toastTimer = null;
+        }, duration);
+      }
+    };
+
+    // 웹 대시보드 포트 변경 상태
+    const webPortInput = ref(8000);
+    const webPortEditing = ref(false);
+    const webPortLoading = ref(false);
 
     // 관리자 메뉴 잠금/세션 상태 (기본 암호: 0000)
     const ADMIN_TABS = ['services', 'system'];
@@ -1275,6 +1322,7 @@ createApp({
           const prevServerMode = system.value.server_mode;
           const prevAppIcon = system.value.app_icon;
           const prevAppIconVer = system.value.app_icon_version;
+          const prevMidiActive = system.value.midi_dashboard_active;
           const prevWifiAvail = system.value.wifi_available;
           const prevWifiEnabled = system.value.wifi_enabled;
           const data = await res.json();
@@ -1282,6 +1330,9 @@ createApp({
           applyFavicon(data.app_icon || 'music', data.app_icon_version || '');
           if (typeof data.admin_default_password === 'boolean') {
             adminDefaultPassword.value = data.admin_default_password;
+          }
+          if (!webPortEditing.value && !webPortLoading.value && data.app_port) {
+            webPortInput.value = data.app_port;
           }
           if (!mcpPortEditing.value && !mcpPortLoading.value && data.mcp_port) {
             mcpPortInput.value = data.mcp_port;
@@ -1294,6 +1345,7 @@ createApp({
             data.server_mode !== prevServerMode ||
             data.app_icon !== prevAppIcon ||
             data.app_icon_version !== prevAppIconVer ||
+            data.midi_dashboard_active !== prevMidiActive ||
             data.wifi_available !== prevWifiAvail ||
             data.wifi_enabled !== prevWifiEnabled
           ) {
@@ -1863,6 +1915,65 @@ createApp({
         alert('요청 중 오류가 발생했습니다: ' + err.message);
       } finally {
         mcpToggleLoading.value = false;
+      }
+    };
+
+    const applyWebPort = async () => {
+      if (webPortLoading.value) return;
+      const parsed = parseInt(webPortInput.value, 10);
+      if (Number.isNaN(parsed) || parsed < 1024 || parsed > 65535) {
+        showToast('웹 대시보드 포트 번호는 1024 ~ 65535 사이의 숫자를 입력해주세요.', 'error', 5000);
+        webPortInput.value = system.value.app_port || 8000;
+        return;
+      }
+      const prevAppPort = Number(system.value.app_port || 8000);
+      if (parsed === prevAppPort) {
+        showToast('현재 사용 중인 포트와 동일합니다.', 'info', 4000);
+        return;
+      }
+      webPortLoading.value = true;
+      try {
+        const res = await fetch('/api/system/port', {
+          method: 'POST',
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ port: parsed })
+        });
+        if (res.status === 401) {
+          adminAuthenticated.value = false;
+          adminToken.value = '';
+          sessionStorage.removeItem('musicbox_admin_token');
+          openAdminLoginModal(() => applyWebPort());
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.detail || '웹 대시보드 포트 변경에 실패했습니다.', 'error', 6000);
+          webPortInput.value = prevAppPort;
+          return;
+        }
+        const serverPrevPort = Number(data.previous_port || prevAppPort);
+        const curBrowserPort = window.location.port
+          ? parseInt(window.location.port, 10)
+          : (window.location.protocol === 'https:' ? 443 : 80);
+        system.value.app_port = parsed;
+        webPortInput.value = parsed;
+
+        if (curBrowserPort === serverPrevPort) {
+          showToast(`웹 포트가 ${parsed}번으로 변경되었습니다. 약 2초 후 새 주소로 자동 이동합니다...`, 'success', 4000);
+          const rawHost = window.location.hostname || 'localhost';
+          const host = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+          const nextUrl = `${window.location.protocol}//${host}:${parsed}${window.location.pathname}${window.location.search}${window.location.hash}`;
+          setTimeout(() => {
+            window.location.href = nextUrl;
+          }, 2000);
+        } else {
+          showToast(`백엔드 포트가 ${parsed}번으로 변경되었습니다. Nginx(80포트) 경유 접속을 유지하려면 서버에서 'APP_PORT=${parsed} /srv/music-dashboard/setup-nginx.sh'를 다시 실행하세요.`, 'warning', 12000);
+        }
+      } catch (err) {
+        showToast('요청 중 오류가 발생했습니다: ' + err.message, 'error', 6000);
+        webPortInput.value = prevAppPort;
+      } finally {
+        webPortLoading.value = false;
       }
     };
 
@@ -2971,7 +3082,15 @@ createApp({
       onLocalVolumeInput,
       applyLocalVolume,
       isSharedMode,
-      hasCapability
+      hasCapability,
+      midiDashboardUrl,
+      toast,
+      showToast,
+      dismissToast,
+      webPortInput,
+      webPortEditing,
+      webPortLoading,
+      applyWebPort
     };
   }
 }).mount('#app');

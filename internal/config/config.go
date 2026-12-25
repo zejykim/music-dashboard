@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
 // AppVersion is the single source of truth for internal application versioning (without leading "v").
-const AppVersion = "2.2.0"
+const AppVersion = "2.2.1"
 
 // ServerMode defines whether the host allows appliance-wide controls or runs in multi-service shared mode.
 type ServerMode string
@@ -133,10 +134,6 @@ func Load(opts LoadOptions) Config {
 	if host == "" {
 		host = "0.0.0.0"
 	}
-	port := opts.Port
-	if port <= 0 {
-		port = 8000
-	}
 
 	baseDir := strings.TrimSpace(opts.BaseDir)
 	if baseDir == "" {
@@ -155,6 +152,8 @@ func Load(opts LoadOptions) Config {
 			configDir = filepath.Join(baseDir, ".config", "music-dashboard")
 		}
 	}
+
+	port := resolvePort(opts.Port, configDir)
 
 	dataDir := strings.TrimSpace(opts.DataDir)
 	if dataDir == "" {
@@ -309,4 +308,58 @@ func parseBoolEnv(key string) (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+// ReadWebEnvPort parses APP_PORT from <configDir>/web.env.
+// It returns (port, true) only when a valid unprivileged TCP port (1024..65535) is configured.
+func ReadWebEnvPort(configDir string) (int, bool) {
+	if strings.TrimSpace(configDir) == "" {
+		return 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "web.env"))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "export ") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+		}
+		if !strings.HasPrefix(trimmed, "APP_PORT=") {
+			continue
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(trimmed, "APP_PORT="))
+		val = strings.Trim(val, `"'`)
+		if p, ok := parseValidPort(val); ok {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+func resolvePort(explicitPort int, configDir string) int {
+	if explicitPort > 0 {
+		return explicitPort
+	}
+	if envPort, ok := parseValidPort(strings.TrimSpace(os.Getenv("APP_PORT"))); ok {
+		return envPort
+	}
+	if filePort, ok := ReadWebEnvPort(configDir); ok {
+		return filePort
+	}
+	return 8000
+}
+
+func parseValidPort(raw string) (int, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 1024 || p > 65535 {
+		return 0, false
+	}
+	return p, true
 }

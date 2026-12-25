@@ -124,3 +124,65 @@ func TestLoadCorruptJSONFallsBackToDedicated(t *testing.T) {
 		t.Fatal("expected warning log on corrupt server_mode.json")
 	}
 }
+
+func TestLoadPortFromWebEnvAndEnvOverride(t *testing.T) {
+	logger := SetupLogger("ERROR", &bytes.Buffer{})
+
+	t.Run("default 8000", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("APP_PORT", "")
+		cfg := Load(LoadOptions{BaseDir: tmp, ConfigDir: tmp, Logger: logger})
+		if cfg.Port != 8000 {
+			t.Fatalf("expected default port 8000, got %d", cfg.Port)
+		}
+	})
+
+	t.Run("reads valid port from web.env", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("APP_PORT", "")
+		content := "# comment\nAPP_PORT=\"8088\"\n"
+		if err := os.WriteFile(filepath.Join(tmp, "web.env"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Load(LoadOptions{BaseDir: tmp, ConfigDir: tmp, Logger: logger})
+		if cfg.Port != 8088 {
+			t.Fatalf("expected port 8088 from web.env, got %d", cfg.Port)
+		}
+	})
+
+	t.Run("invalid web.env falls back to 8000", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("APP_PORT", "")
+		if err := os.WriteFile(filepath.Join(tmp, "web.env"), []byte("APP_PORT=80\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Load(LoadOptions{BaseDir: tmp, ConfigDir: tmp, Logger: logger})
+		if cfg.Port != 8000 {
+			t.Fatalf("expected fallback port 8000, got %d", cfg.Port)
+		}
+	})
+
+	t.Run("env APP_PORT overrides web.env", func(t *testing.T) {
+		tmp := t.TempDir()
+		if err := os.WriteFile(filepath.Join(tmp, "web.env"), []byte("APP_PORT=8088\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("APP_PORT", "9090")
+		cfg := Load(LoadOptions{BaseDir: tmp, ConfigDir: tmp, Logger: logger})
+		if cfg.Port != 9090 {
+			t.Fatalf("expected env port 9090, got %d", cfg.Port)
+		}
+	})
+
+	t.Run("explicit opts.Port wins over env and web.env", func(t *testing.T) {
+		tmp := t.TempDir()
+		if err := os.WriteFile(filepath.Join(tmp, "web.env"), []byte("APP_PORT=8088\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("APP_PORT", "9090")
+		cfg := Load(LoadOptions{BaseDir: tmp, ConfigDir: tmp, Port: 7070, Logger: logger})
+		if cfg.Port != 7070 {
+			t.Fatalf("expected explicit port 7070, got %d", cfg.Port)
+		}
+	})
+}

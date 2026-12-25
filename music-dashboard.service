@@ -6,7 +6,10 @@ Wants=network.target
 [Service]
 Type=simple
 WorkingDirectory=/srv/music-dashboard
-ExecStart=/srv/music-dashboard/music-dashboard --host 0.0.0.0 --port 8000 --data-dir /srv/music-dashboard/data
+Environment=APP_PORT=8000
+EnvironmentFile=-%h/.config/music-dashboard/web.env
+ExecStart=/srv/music-dashboard/music-dashboard --host 0.0.0.0 --port $APP_PORT --data-dir /srv/music-dashboard/data
+ExecStopPost=-/bin/rm -f %t/music-dashboard/web.json
 Restart=always
 RestartSec=5
 

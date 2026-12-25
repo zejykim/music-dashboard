@@ -69,6 +69,8 @@ type SystemInfo struct {
 	AppVersion           string              `json:"app_version"`
 	AppIcon              string              `json:"app_icon"`
 	AppIconVersion       string              `json:"app_icon_version"`
+	MidiDashboardActive  bool                `json:"midi_dashboard_active"`
+	MidiDashboardPort    int                 `json:"midi_dashboard_port,omitempty"`
 	WifiAvailable        bool                `json:"wifi_available"`
 	WifiEnabled          bool                `json:"wifi_enabled"`
 	WifiManageable       bool                `json:"wifi_manageable"`
@@ -97,25 +99,32 @@ type LicensesResponse struct {
 
 // Manager provides system status, admin auth endpoints, SSH, hostname, and power controls.
 type Manager struct {
-	cfg                  config.Config
-	auth                 *platform.AuthManager
-	runner               platform.CmdRunner
-	mcp                  MCPStatusProvider
-	embeddedLicenses     string
-	logger               *slog.Logger
-	hostnameHelperPath   string
-	deviceNameHelperPath string
-	wifiHelperPath       string
+	cfg                    config.Config
+	auth                   *platform.AuthManager
+	runner                 platform.CmdRunner
+	mcp                    MCPStatusProvider
+	embeddedLicenses       string
+	logger                 *slog.Logger
+	hostnameHelperPath     string
+	deviceNameHelperPath   string
+	wifiHelperPath         string
 	gmediarenderUnitPath   string
 	upmpdcliUnitPath       string
 	upmpdcliUserConfPath   string
 	upmpdcliSystemConfPath string
 	shairportConfPath      string
 	bluetoothConfPath      string
-	hasCmd               func(string) bool
-	hasWifiHardware      func() bool
+	hasCmd                 func(string) bool
+	hasWifiHardware        func() bool
+	runtimeDirFn           func() string
+	isPIDAlive             func(int) bool
+	checkPortAvailable     func(int) error
+	restartService         func(context.Context)
+	restartDelay           time.Duration
+	dashboardUnitPath      string
 
 	mu                 sync.Mutex
+	currentPort        int
 	appIcon            string
 	appIconVersion     string
 	deviceName         string
@@ -144,32 +153,45 @@ func NewManager(
 		logger = slog.Default()
 	}
 	mgr := &Manager{
-		cfg:                  cfg,
-		auth:                 auth,
-		runner:               runner,
-		mcp:                  mcp,
-		embeddedLicenses:     embeddedLicenses,
-		logger:               logger,
-		hostnameHelperPath:   defaultHostnameHelperPath,
-		deviceNameHelperPath: defaultDeviceNameHelperPath,
-		wifiHelperPath:       defaultWifiHelperPath,
+		cfg:                    cfg,
+		auth:                   auth,
+		runner:                 runner,
+		mcp:                    mcp,
+		embeddedLicenses:       embeddedLicenses,
+		logger:                 logger,
+		hostnameHelperPath:     defaultHostnameHelperPath,
+		deviceNameHelperPath:   defaultDeviceNameHelperPath,
+		wifiHelperPath:         defaultWifiHelperPath,
 		shairportConfPath:      "/etc/shairport-sync.conf",
 		bluetoothConfPath:      "/etc/bluetooth/main.conf",
 		upmpdcliSystemConfPath: "/etc/upmpdcli.conf",
-		hasCmd:               defaultHasCmd,
-		hasWifiHardware:      defaultHasWifiHardware,
-		mockSSHActive:        true,
-		mockSSHEnabled:       true,
-		mockWifiAvailable:    true,
-		mockWifiEnabled:      true,
-		mockWifiManageable:   true,
-		mockWifiSSID:         "MusicBox-5G",
-		mockWifiSignal:       88,
+		hasCmd:                 defaultHasCmd,
+		hasWifiHardware:        defaultHasWifiHardware,
+		runtimeDirFn:           func() string { return strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")) },
+		isPIDAlive:             platform.IsProcessAlive,
+		restartDelay:           300 * time.Millisecond,
+		mockSSHActive:          true,
+		mockSSHEnabled:         true,
+		mockWifiAvailable:      true,
+		mockWifiEnabled:        true,
+		mockWifiManageable:     true,
+		mockWifiSSID:           "MusicBox-5G",
+		mockWifiSignal:         88,
 		mockWifiNetworks: []WifiNetwork{
 			{SSID: "MusicBox-5G", Signal: 88, Security: "WPA2 WPA3", InUse: true, Saved: true},
 			{SSID: "HomeWiFi", Signal: 72, Security: "WPA2", InUse: false, Saved: true},
 			{SSID: "Studio-Guest", Signal: 54, Security: "WPA2", InUse: false, Saved: false},
 		},
+	}
+	if cfg.Port > 0 {
+		mgr.currentPort = cfg.Port
+	} else {
+		mgr.currentPort = 8000
+	}
+	mgr.checkPortAvailable = mgr.defaultCheckPortAvailable
+	mgr.restartService = mgr.defaultRestartDashboardService
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		mgr.dashboardUnitPath = filepath.Join(home, ".config", "systemd", "user", "music-dashboard.service")
 	}
 	mgr.appIcon, mgr.appIconVersion, mgr.deviceName = mgr.loadUISettings()
 	return mgr
@@ -197,6 +219,7 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/system/admin/password", requireAdmin(http.HandlerFunc(m.handleAdminPassword)))
 	mux.Handle("POST /api/system/icon", requireAdmin(http.HandlerFunc(m.handleIcon)))
 	mux.Handle("POST /api/system/icon/upload", requireAdmin(http.HandlerFunc(m.handleIconUpload)))
+	mux.Handle("POST /api/system/port", requireAdmin(http.HandlerFunc(m.handleWebPort)))
 
 	mux.Handle("POST /api/system/ssh",
 		platform.RequireCap(m.cfg.Capabilities, config.CapSSHControl)(http.HandlerFunc(m.handleSSH)),
@@ -333,9 +356,11 @@ func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
 
 	mcpEnabled, mcpPort, mcpAuthEnabled := m.mcpState()
 	wifiAvailable, wifiEnabled, wifiManageable, wifiSSID, wifiSignal := m.getWifiSummary(ctx)
-	appPort := m.cfg.Port
-	if appPort <= 0 {
-		appPort = 8000
+	appPort := m.currentAppPort()
+
+	midiActive, midiPort := false, 0
+	if !m.cfg.MockMode {
+		midiActive, midiPort = DetectMidiDashboard(m.runtimeDirFn(), m.isPIDAlive)
 	}
 
 	return SystemInfo{
@@ -364,6 +389,8 @@ func (m *Manager) GetSystemInfo(ctx context.Context) SystemInfo {
 		AppVersion:           config.AppVersion,
 		AppIcon:              m.CurrentAppIcon(),
 		AppIconVersion:       m.CurrentAppIconVersion(),
+		MidiDashboardActive:  midiActive,
+		MidiDashboardPort:    midiPort,
 		WifiAvailable:        wifiAvailable,
 		WifiEnabled:          wifiEnabled,
 		WifiManageable:       wifiManageable,
@@ -765,6 +792,121 @@ func (m *Manager) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"message": "시스템을 종료합니다.",
 	})
+}
+
+func (m *Manager) currentAppPort() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.currentPort > 0 {
+		return m.currentPort
+	}
+	if m.cfg.Port > 0 {
+		return m.cfg.Port
+	}
+	return 8000
+}
+
+func (m *Manager) defaultCheckPortAvailable(port int) error {
+	host := strings.TrimSpace(m.cfg.Host)
+	addr := fmt.Sprintf(":%d", port)
+	if host != "" && host != "0.0.0.0" && host != "::" {
+		addr = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+}
+
+func (m *Manager) defaultRestartDashboardService(ctx context.Context) {
+	res := m.runner.Run(ctx, []string{"systemctl", "--user", "restart", "--no-block", "music-dashboard.service"}, platform.CmdOptions{Timeout: 10 * time.Second})
+	if res.Code != 0 {
+		m.logger.Warn("failed to restart music-dashboard.service after port change", "code", res.Code, "stderr", res.Stderr)
+	}
+}
+
+func (m *Manager) handleWebPort(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Port int `json:"port"`
+	}
+	if err := platform.DecodeJSON(r, &req); err != nil {
+		platform.WriteError(w, err)
+		return
+	}
+	if req.Port < 1024 || req.Port > 65535 {
+		platform.WriteError(w, platform.ErrBadRequest("웹 대시보드 포트 번호는 1024 ~ 65535 사이의 숫자를 입력해주세요."))
+		return
+	}
+
+	prevPort := m.currentAppPort()
+	if req.Port == prevPort {
+		platform.WriteError(w, platform.ErrBadRequest("현재 사용 중인 포트와 동일합니다."))
+		return
+	}
+
+	if m.checkPortAvailable != nil {
+		if err := m.checkPortAvailable(req.Port); err != nil {
+			platform.WriteError(w, platform.ErrConflict(fmt.Sprintf("포트 %d번이 이미 다른 서비스에서 사용 중입니다.", req.Port)))
+			return
+		}
+	}
+
+	if _, err := WriteWebEnvPort(m.cfg.ConfigDir, req.Port); err != nil {
+		platform.WriteError(w, platform.ErrInternal(fmt.Sprintf("포트 설정 저장 실패: %v", err)))
+		return
+	}
+
+	if !m.cfg.MockMode && m.dashboardUnitPath != "" {
+		changed, err := SyncSystemdUnitForWebEnv(m.dashboardUnitPath)
+		if err != nil {
+			m.logger.Warn("failed to sync systemd unit for web.env", "path", m.dashboardUnitPath, "error", err)
+		} else if changed {
+			res := m.runner.Run(r.Context(), []string{"systemctl", "--user", "daemon-reload"}, platform.CmdOptions{Timeout: 5 * time.Second})
+			if res.Code != 0 {
+				m.logger.Warn("systemctl --user daemon-reload failed", "code", res.Code, "stderr", res.Stderr)
+			}
+		}
+	}
+
+	m.mu.Lock()
+	m.currentPort = req.Port
+	m.mu.Unlock()
+
+	m.logger.Info("web dashboard port changed", "previous_port", prevPort, "new_port", req.Port)
+
+	if m.cfg.MockMode {
+		platform.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":        "ok",
+			"port":          req.Port,
+			"previous_port": prevPort,
+			"restarting":    false,
+			"message":       fmt.Sprintf("웹 대시보드 포트가 %d번으로 변경되었습니다. (mock)", req.Port),
+		})
+		return
+	}
+
+	platform.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"port":          req.Port,
+		"previous_port": prevPort,
+		"restarting":    true,
+		"message":       fmt.Sprintf("웹 대시보드 포트가 %d번으로 변경되었습니다. 서비스를 재시작합니다.", req.Port),
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+
+	if m.restartService != nil {
+		delay := m.restartDelay
+		restartFn := m.restartService
+		go func() {
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			restartFn(context.Background())
+		}()
+	}
 }
 
 func collectIPv4Addresses() map[string]string {

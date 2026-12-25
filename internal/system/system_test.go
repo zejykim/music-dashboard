@@ -71,8 +71,8 @@ func TestSystemInfoAndLicenses(t *testing.T) {
 	if info.AppVersion != config.AppVersion {
 		t.Fatalf("expected app_version %s, got %s", config.AppVersion, info.AppVersion)
 	}
-	if info.AppVersion != "2.2.0" {
-		t.Fatalf("expected app_version 2.2.0, got %s", info.AppVersion)
+	if info.AppVersion != "2.2.1" {
+		t.Fatalf("expected app_version 2.2.1, got %s", info.AppVersion)
 	}
 	if info.AppIcon != DefaultAppIcon {
 		t.Fatalf("expected default app_icon %q, got %q", DefaultAppIcon, info.AppIcon)

@@ -86,11 +86,20 @@ if [ "$SERVER_MODE" != "dedicated" ] && [ "$SERVER_MODE" != "shared" ]; then
     exit 1
 fi
 
-if [ -z "$APP_PORT" ] && [ -t 0 ]; then
-    read -rp "🔌 대시보드 백엔드 포트를 입력하세요 [기본값: 8000]: " INPUT_PORT
-    APP_PORT="${INPUT_PORT:-8000}"
+APP_CONF_DIR="$HOME/.config/music-dashboard"
+DEFAULT_APP_PORT="8000"
+if [ -f "${APP_CONF_DIR}/web.env" ]; then
+    SAVED_PORT="$(awk -F= '/^[[:space:]]*(export[[:space:]]+)?APP_PORT=/{val=substr($0, index($0,$2)); gsub(/["'"'"'[:space:]]/, "", val); print val; exit}' "${APP_CONF_DIR}/web.env" 2>/dev/null || true)"
+    if [ -n "$SAVED_PORT" ] && [ "$SAVED_PORT" -ge 1024 ] 2>/dev/null && [ "$SAVED_PORT" -le 65535 ] 2>/dev/null; then
+        DEFAULT_APP_PORT="$SAVED_PORT"
+    fi
 fi
-APP_PORT="${APP_PORT:-8000}"
+
+if [ -z "$APP_PORT" ] && [ -t 0 ]; then
+    read -rp "🔌 대시보드 백엔드 포트를 입력하세요 [기본값: ${DEFAULT_APP_PORT}]: " INPUT_PORT
+    APP_PORT="${INPUT_PORT:-$DEFAULT_APP_PORT}"
+fi
+APP_PORT="${APP_PORT:-$DEFAULT_APP_PORT}"
 
 if command -v ss >/dev/null 2>&1; then
     while true; do
@@ -233,6 +242,11 @@ MODE_TMP="$(mktemp "${APP_CONF_DIR}/server_mode.json.XXXXXX")"
 printf '{\n  "mode": "%s"\n}\n' "$SERVER_MODE" > "$MODE_TMP"
 chmod 0600 "$MODE_TMP"
 mv "$MODE_TMP" "${APP_CONF_DIR}/server_mode.json"
+
+WEB_ENV_TMP="$(mktemp "${APP_CONF_DIR}/web.env.XXXXXX")"
+printf 'APP_PORT=%s\n' "$APP_PORT" > "$WEB_ENV_TMP"
+chmod 0600 "$WEB_ENV_TMP"
+mv "$WEB_ENV_TMP" "${APP_CONF_DIR}/web.env"
 
 # yt-dlp 설치: /tmp 용량 소진 및 zipapp .pyc 미캐시 오버헤드 방지를 위해 시스템 python3가 있으면 공식 zipapp을 로컬에 풀어 .pyc 사전 컴파일 후 래퍼 연결, 없으면 standalone 바이너리 폴백
 LOCAL_BIN_DIR="$HOME/.local/bin"
@@ -513,7 +527,10 @@ After=network.target pipewire.service sound.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/music-dashboard --host 0.0.0.0 --port ${APP_PORT} --data-dir ${INSTALL_DIR}/data
+Environment=APP_PORT=${APP_PORT}
+EnvironmentFile=-%h/.config/music-dashboard/web.env
+ExecStart=$INSTALL_DIR/music-dashboard --host 0.0.0.0 --port \$APP_PORT --data-dir ${INSTALL_DIR}/data
+ExecStopPost=-/bin/rm -f %t/music-dashboard/web.json
 Restart=always
 RestartSec=3
 

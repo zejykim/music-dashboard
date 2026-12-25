@@ -65,6 +65,8 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 * **오디오 출력 및 전환 설정 (1줄 3열)**: `Mono` 다운믹스, 실시간 볼륨 `노멀라이저`(`swh-plugins`), 새 입력 `자동 전환`(2초 크로스페이드, 기본값 `ON`)을 한 줄에서 ON/OFF 제어
 * **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 안전한 **일반 업그레이드 (`apt-get upgrade`, 개수 표시)** 와 커널·의존성 변경으로 보류된 패키지를 포함하는 **전체 업그레이드 (`apt-get dist-upgrade`, 보류 개수 `+K` 및 패키지 배지 표시)** 를 구분 실행하며, 완료 시 안전한 패키지 캐시 정리(`apt-get clean`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
 * **테마 전환 & 헤더 바로가기**: 상단 좌측 음표 아이콘 클릭 시 `오디오 제어` 첫 화면으로 이동하며, 상단 우측 전원 버튼 왼쪽 아이콘으로 `시스템 설정`(기본) → `라이트` → `다크` 테마를 원클릭 전환 가능
+* **Midi Dashboard (`mt32-pipewire`) 자동 바로가기**: 동일 서버에서 `mt32-pipewire`가 실행 중일 때 우측 상단 테마 전환 버튼 왼쪽에 피아노 아이콘 바로가기가 자동으로 표시되며, 종료 시 자동으로 숨김 (`mt32-pipewire` 미설치 환경에서도 오류 없이 동작)
+* **웹 대시보드 포트 변경**: `시스템 정보` 탭의 네트워크 IP 영역 아래에서 웹 대시보드 포트(`1024~65535`)를 관리자 인증 후 변경 가능하며, 충돌 검사·`~/.config/music-dashboard/web.env` 영구 저장·서비스 자동 재시작을 수행 (포트 직접 접속 시 약 2초 후 새 주소로 자동 이동, Nginx 80포트 경유 접속 시 `setup-nginx.sh` 재실행 안내 표시)
 * **Developer & 오픈소스 라이선스 고지**: 개발자 정보와 사용된 외부 라이브러리 및 시스템 도구의 라이선스 요약·전문 보기(`THIRD_PARTY_LICENSES.md`) 제공
 * **운영 모드 분리 (`dedicated` / `shared`)**:
   * **`dedicated` (기본값)**: 전용 오디오 기기용으로 전원·호스트 이름·SSH·APT 업데이트·USB 마운트·시스템 서비스 제어를 모두 제공합니다.
@@ -124,10 +126,10 @@ chmod +x install.sh
 3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
 4. `/srv/music-dashboard`(`--install-dir`로 변경 가능)에 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 원자적 배치(또는 소스 빌드), `setup-nginx.sh`·`uninstall.sh`·`nginx/` 복사 및 기존 `data/*` 비파괴 자동 이관, `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 및 zipapp 미캐시 지연 방지를 위해 시스템 `python3` 기반 공식 zipapp을 `~/.local/share/music-dashboard/yt-dlp`에 풀어 `.pyc` 사전 컴파일 후 래퍼 연결, 미설치 시 standalone 바이너리 폴백)
 5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 / (`shared` 모드) `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 `sudoers` 등록 (구 `010_music_server_dashboard` 자동 정리)
-6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service` — DSP 유닛 `Restart=always`), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 변경 시에만 `wireplumber.service` 재시작 및 활성·`enabled` DSP 체인 자동 복구, `loginctl enable-linger` 활성화
+6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service` — DSP 유닛 `Restart=always`, `web.env` 포트 로드 및 종료 시 `web.json` 정리), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 변경 시에만 `wireplumber.service` 재시작 및 활성·`enabled` DSP 체인 자동 복구, `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 
-> **업그레이드 및 정리 안내**: 추후 새 버전으로 업그레이드할 때는 `uninstall.sh` 없이 `git pull && ./install.sh`만 다시 실행하면 기존 설정(`~/.config/music-dashboard/`)과 재생 기록(`/srv/music-dashboard/data/`)을 유지한 채 최신 바이너리로 교체·재시작됩니다. 설치 완료 후에는 소스/압축 해제 폴더를 삭제해도 `/srv/music-dashboard`의 서비스가 정상 동작합니다.
+> **업그레이드 및 정리 안내**: 추후 새 버전으로 업그레이드할 때는 `uninstall.sh` 없이 `git pull && ./install.sh`만 다시 실행하면 기존 설정(`~/.config/music-dashboard/`, `web.env` 포트 포함)과 재생 기록(`/srv/music-dashboard/data/`)을 유지한 채 최신 바이너리로 교체·재시작됩니다. 설치 완료 후에는 소스/압축 해제 폴더를 삭제해도 `/srv/music-dashboard`의 서비스가 정상 동작합니다.
 
 ### 2. Nginx 설정만 단독 재실행하기
 

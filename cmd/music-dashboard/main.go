@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -196,6 +198,38 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		app.mcpMgr.StopDedicatedServer(context.Background())
+		bgWG.Wait()
+		return err
+	}
+
+	var webRuntimePath string
+	if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
+		nginxPort := 0
+		if !cfg.MockMode {
+			nginxPort = system.DetectNginxDirectPort(ctx, platform.NewExecRunner(), system.DefaultNginxSitePath)
+		}
+		rtPath, rtErr := system.WriteWebRuntimeFile(runtimeDir, system.WebRuntimeInfo{
+			Port:      cfg.Port,
+			NginxPort: nginxPort,
+			PID:       os.Getpid(),
+		})
+		if rtErr != nil {
+			logger.Warn("failed to write runtime web.json", "error", rtErr)
+		} else {
+			webRuntimePath = rtPath
+		}
+	}
+	defer func() {
+		if webRuntimePath != "" {
+			if rmErr := system.RemoveWebRuntimeFile(webRuntimePath); rmErr != nil {
+				logger.Warn("failed to remove runtime web.json", "path", webRuntimePath, "error", rmErr)
+			}
+		}
+	}()
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           app.handler,
@@ -210,7 +244,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			"mode", cfg.Mode,
 			"mock", cfg.MockMode,
 		)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 			return
 		}
@@ -247,9 +281,20 @@ func main() {
 	mockFlag := flag.Bool("mock", false, "Enable mock mode without Linux audio/system binaries")
 	flag.Parse()
 
+	portExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portExplicit = true
+		}
+	})
+	selectedPort := 0
+	if portExplicit {
+		selectedPort = *port
+	}
+
 	cfg := config.Load(config.LoadOptions{
 		Host:      *host,
-		Port:      *port,
+		Port:      selectedPort,
 		StaticDir: *staticDir,
 		ConfigDir: *configDir,
 		DataDir:   *dataDir,

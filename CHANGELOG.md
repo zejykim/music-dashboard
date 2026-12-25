@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-25
+
+### Added
+- **`mt32-pipewire` (`Midi Dashboard`) 자동 감지 바로가기 버튼**: 동일 서버에 `mt32-pipewire`가 실행 중일 때(`$XDG_RUNTIME_DIR/mt32-pipewire/web.json` 및 PID 생존 확인) 우측 상단 테마 전환 버튼 왼쪽에 피아노 아이콘 바로가기를 자동으로 표시하고, 중지되면 숨깁니다. (`http:` 80번 / `https:` 443번 포트 생략)
+  - `GET /api/system/info` 응답에 `midi_dashboard_active`(bool) 및 `midi_dashboard_port`(int, `omitempty`) 필드를 추가했습니다.
+- **대시보드 상호 연동용 런타임 상태 파일 기록**: 시작 시 `$XDG_RUNTIME_DIR/music-dashboard/web.json`(`port`, `nginx_port`, `pid`)을 원자적으로 기록하고 종료 시 자동 정리해 `Midi Dashboard` 등 동반 서비스가 현재 접속 포트를 자동으로 파악할 수 있습니다.
+- **웹 대시보드 포트 변경 기능 (`시스템 정보` 탭)**: 관리자 인증 상태에서 네트워크 IP 영역 아래의 **웹 대시보드 포트(`1024~65535`)** 설정으로 포트를 변경할 수 있습니다. 포트 충돌 검사, 재부팅 후 유지되는 설정 파일(`~/.config/music-dashboard/web.env`) 저장, 서비스 자동 재시작을 수행하며 직접 접속 시 약 2초 후 새 포트로 자동 이동하고 Nginx 경유 접속 시 `setup-nginx.sh` 재실행 안내 토스트를 표시합니다.
+  - 외부 연동 엔드포인트 `POST /api/system/port`(`{"port": <int>}`)가 추가되었으며, 범위 오류(`400`) 및 사용 중인 포트 충돌(`409 Conflict`)을 반환합니다.
+
 ## [2.2.0] - 2026-12-22
 
 ### Added
