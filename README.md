@@ -4,6 +4,11 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 
 외부 런타임(`.venv`, Python 의존성) 없이 단일 정적 Go 바이너리(`linux/amd64`, `linux/arm64`)로 동작하며, 스마트폰·태블릿·PC 브라우저에서 마스터 볼륨과 통합 재생 제어, 모노/스테레오 출력 전환, 유튜브 음악, 한국 인터넷 라디오, 블루투스, 백엔드 서비스, APT 패키지 업데이트, 시스템/SSH/MCP 접속 상태를 원클릭으로 관리할 수 있고 AI 에이전트를 통한 원격 제어도 지원합니다.
 
+> [!WARNING]
+> **보안 안내 (내부 네트워크 전용)**
+> - 이 대시보드와 내장 MCP 서버는 **신뢰된 내부 네트워크(LAN) 전용**으로 설계되었습니다. 포트 포워딩 등을 통해 **외부 인터넷에 직접 노출하지 마세요.** (외부 접속이 필요하면 VPN 또는 별도 인증이 적용된 HTTPS 리버스 프록시를 사용하세요.)
+> - 설치 직후 초기 관리자 암호는 **`0000`** 입니다. 설치 완료 후 반드시 `시스템 정보` → `관리자 암호 관리`에서 **초기 암호를 변경**하세요.
+
 ---
 
 ## 🌟 주요 기능 (7개 탭 구성)
@@ -125,7 +130,7 @@ chmod +x install.sh
 2. 백엔드 포트(`APP_PORT`, 기본 `8000`) 충돌 확인 및 설정
 3. 시스템 패키지 설치 (`mpv`, `swh-plugins`, `curl` — Python 가상환경 불필요)
 4. `/srv/music-dashboard`(`--install-dir`로 변경 가능)에 아키텍처별(`amd64` / `arm64`) Go 정적 바이너리 원자적 배치(또는 소스 빌드), `setup-nginx.sh`·`uninstall.sh`·`nginx/` 복사 및 기존 `data/*` 비파괴 자동 이관, `~/.local/bin/yt-dlp` 설치(`/tmp` 고갈 및 zipapp 미캐시 지연 방지를 위해 시스템 `python3` 기반 공식 zipapp을 `~/.local/share/music-dashboard/yt-dlp`에 풀어 `.pyc` 사전 컴파일 후 래퍼 연결, 미설치 시 standalone 바이너리 폴백)
-5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi` 및 USB 자동 마운트 `udev` 규칙 등록 / (`shared` 모드) `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 `sudoers` 등록 (구 `010_music_server_dashboard` 자동 정리)
+5. (`dedicated` 모드) `/etc/sudoers.d/010_music_dashboard`, `/usr/local/sbin/music-dashboard-set-hostname`, `/usr/local/sbin/music-dashboard-usb-mount`, `/usr/local/sbin/music-dashboard-wifi`, `/usr/local/sbin/music-dashboard-apt` 및 USB 자동 마운트 `udev` 규칙 등록 / (`shared` 모드) `/usr/local/sbin/music-dashboard-set-device-name` 실행만 허용하는 최소 권한 `sudoers` 등록 (구 `010_music_server_dashboard` 자동 정리)
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service` — DSP 유닛 `Restart=always`, `web.env` 포트 로드 및 종료 시 `web.json` 정리), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 변경 시에만 `wireplumber.service` 재시작 및 활성·`enabled` DSP 체인 자동 복구, `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 

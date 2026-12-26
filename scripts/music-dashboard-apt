@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+export DEBIAN_FRONTEND="noninteractive"
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 <update|upgrade|dist-upgrade|clean>" >&2
+    exit 2
+fi
+
+ACTION="$1"
+
+case "$ACTION" in
+    update)
+        exec /usr/bin/apt-get update
+        ;;
+    upgrade)
+        exec /usr/bin/apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade
+        ;;
+    dist-upgrade)
+        exec /usr/bin/apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dist-upgrade
+        ;;
+    clean)
+        exec /usr/bin/apt-get clean
+        ;;
+    *)
+        echo "Unknown action: $ACTION" >&2
+        exit 2
+        ;;
+esac

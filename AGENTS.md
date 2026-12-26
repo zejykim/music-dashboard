@@ -32,7 +32,7 @@ music-dashboard/
 ├── tests/contract/test_contract.py    # Python 3 stdlib 기반 라이브 서버 블랙박스 계약 테스트
 ├── static/                            # Vue 3 SPA UI (shared 모드 공용 배지 및 capabilities 가드 포함)
 ├── nginx/                             # 단독(music-dashboard.conf) + 공용 스니펫 2종(music-dashboard-shared-subdomain.conf, music-dashboard-shared-snippet.conf)
-├── scripts/                           # 호스트명(music-dashboard-set-hostname, /etc/upmpdcli.conf 연동), 기기 표시 이름(music-dashboard-set-device-name, /etc/upmpdcli.conf 연동), USB 마운트(music-dashboard-usb-mount), Wi-Fi(music-dashboard-wifi) 루트 헬퍼
+├── scripts/                           # 호스트명(music-dashboard-set-hostname, /etc/upmpdcli.conf 연동), 기기 표시 이름(music-dashboard-set-device-name, /etc/upmpdcli.conf 연동), USB 마운트(music-dashboard-usb-mount), Wi-Fi(music-dashboard-wifi), APT 업데이트(music-dashboard-apt) 루트 헬퍼
 ├── install.sh                         # --mode dedicated|shared, --install-dir(/srv/music-dashboard 기본), web.env 포트 보존·기록, data/* 비파괴 이관, Go 바이너리 원자적 교체, yt-dlp(.pyc 사전 컴파일 래퍼 우선+standalone 폴백), 모드별 sudoers/udev, user unit(DSP Restart=always·ExecStopPost web.json 정리·조건부 wireplumber 재시작 및 체인 복구), Nginx 연동
 ├── uninstall.sh                       # dedicated/shared 공용 제거 스크립트 (--yes, --purge-config, --remove-ytdlp, --keep-nginx, --install-dir 자동 감지)
 ├── setup-nginx.sh                     # 포트 80 점유 보호 및 단독/다중 서비스 공존 자동 판별 Nginx 설정 스크립트
@@ -72,7 +72,7 @@ music-dashboard/
 - **2계층 인증, 파일 원자성 및 경로 보안**:
   - 리눅스 계정 비밀번호(`sudo -k -S true`)는 `POST /api/system/ssh`만 검증하며, 관리 탭·전원·호스트명·MCP 제어·업데이트는 `X-Admin-Token` 30분 슬라이딩 세션으로 보호한다(둘 다 IP별 5회 실패 시 5분 `429` 잠금).
   - 민감 설정(`server_mode.json`, `admin_auth.json`, `mcp_config.json`, `source_volumes.json`, `audio_settings.json`, `ui_settings.json`, `custom_icon.png`)은 임시 파일 작성 → `0600`/`0644` 권한 설정 → `os.Rename` 원자적 교체를 지킨다.
-  - `updates`의 `sudo apt-get` 명령 인자는 `/etc/sudoers.d/010_music_dashboard`의 `MUSIC_APT` 규칙과 정확히 일치해야 한다.
+  - `updates`는 `sudo /usr/local/sbin/music-dashboard-apt <update|upgrade|dist-upgrade|clean>`만 호출하며, `/etc/sudoers.d/010_music_dashboard`의 `MUSIC_APT` 고정 서브커맨드 규칙(와일드카드 없음)과 정확히 일치해야 한다.
   - `local` 탐색·재생은 `filepath.EvalSymlinks` 기반 허용 루트(`/media`, `/mnt`, `/run/media`, `MUSIC_DASHBOARD_LOCAL_DIRS`) 검증으로 경로 탈출(`403`)을 차단하며, `mount_linux.go`/`mount_other.go`로 OS별 마운트 경계를 판별한다.
 - **MCP, 오디오 DSP·크로스페이드 및 프론트엔드 불변식**:
   - MCP는 Streamable HTTP(`/mcp`)만 노출하며, 35개 도구 모두 `annotations`를 포함하고 `Origin` 검증(`403`) 및 선택적 Bearer 인증(`401`, 기본 `OFF`)을 적용한다.
@@ -109,4 +109,4 @@ music-dashboard/
 - **임베드 정적 자산 및 라이선스 문서 재빌드**: [assets.go](assets.go)가 `static/`과 `THIRD_PARTY_LICENSES.md`를 바이너리에 임베드하므로, `static/`이나 `THIRD_PARTY_LICENSES.md` 수정 후에는 반드시 `dist/music-dashboard-linux-{amd64,arm64}`를 재빌드해야 바이너리 폴백에 반영된다. 또한 [static/index.html](static/index.html)의 `?v=...` 캐시 버스팅 쿼리를 함께 갱신해야 브라우저에 즉시 반영된다.
 - **`yt-dlp` `/tmp` `tmpfs` 용량 제약**: 라즈베리 파이처럼 `/tmp`가 소용량 `tmpfs`(예: 100MB)로 마운트된 환경에서는 PyInstaller 기반 standalone `yt-dlp`가 매 실행마다 `/tmp/_MEI*`에 ~82MB를 압축 해제하다 실패·누수될 수 있고, zipapp 직접 실행은 `.pyc` 미캐시로 저전력 CPU에서 느려질 수 있으므로, `install.sh`는 시스템 `python3`가 있으면 공식 zipapp을 `~/.local/share/music-dashboard/yt-dlp`에 풀어 `compileall`로 `.pyc`를 사전 컴파일한 뒤 `-U`를 지원하는 `~/.local/bin/yt-dlp` 래퍼로 연결한다(미설치 시 standalone 폴백). `youtube.go`는 `verMu` single-flight + HTTP 요청 컨텍스트 분리 + 실패 시 60초 쿨다운으로 폴링 폭주를 차단한다.
 - **외부 방송사·YouTube API 및 프론트엔드 CDN 의존성**: KBS/MBC/SBS 스트림 URL과 `yt-dlp` 추출은 외부 API 변경에 영향을 받을 수 있으며, 클라이언트 브라우저에 인터넷 연결이 없으면 외부 CDN(Vue 3, Tailwind CSS, Lucide) UI가 로드되지 않는다.
-- **sudoers 권한 범위 (`dedicated` vs `shared`)**: `dedicated` 모드에서만 `/etc/sudoers.d/010_music_dashboard`(`visudo -cf` 검증)에 관리 대상 시스템 유닛, `apt-get`, `reboot`/`poweroff`, `l2ping`/`hcitool dc`, 루트 헬퍼를 등록하며, `shared` 모드에서는 호스트 전역 권한 대신 `/usr/local/sbin/music-dashboard-set-device-name` 단일 헬퍼만 최소 권한으로 등록한다.
+- **sudoers 권한 범위 (`dedicated` vs `shared`)**: `dedicated` 모드에서만 `/etc/sudoers.d/010_music_dashboard`(`visudo -cf` 검증)에 관리 대상 시스템 유닛, `/usr/local/sbin/music-dashboard-apt`(고정 서브커맨드 4종), `reboot`/`poweroff`, `l2ping`/`hcitool dc`, 루트 헬퍼를 등록하며, `shared` 모드에서는 호스트 전역 권한 대신 `/usr/local/sbin/music-dashboard-set-device-name` 단일 헬퍼만 최소 권한으로 등록한다.

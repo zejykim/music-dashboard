@@ -278,6 +278,8 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 				}
 			} else if firstFrame["type"] != "start" {
 				t.Fatalf("expected start WS frame in dedicated mode, got %#v", firstFrame)
+			} else if cmdStr, _ := firstFrame["command"].(string); !strings.Contains(cmdStr, "/usr/local/sbin/music-dashboard-apt update") {
+				t.Fatalf("expected WS start command to use music-dashboard-apt update, got %q", cmdStr)
 			}
 
 			// 7. MCP Streamable HTTP (/mcp) contract

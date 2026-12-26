@@ -136,6 +136,7 @@ SYS_PATHS=(
     "/usr/local/sbin/music-dashboard-set-device-name"
     "/usr/local/sbin/music-dashboard-usb-mount"
     "/usr/local/sbin/music-dashboard-wifi"
+    "/usr/local/sbin/music-dashboard-apt"
 )
 NEED_SYS_CLEANUP=0
 for p in "${SYS_PATHS[@]}"; do

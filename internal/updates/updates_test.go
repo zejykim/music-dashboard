@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +21,11 @@ import (
 )
 
 type fakeUpdatesRunner struct {
-	aptListOut string
-	aptSimOut  string
-	holdCh     chan struct{}
+	aptListOut    string
+	aptSimOut     string
+	holdCh        chan struct{}
+	mu            sync.Mutex
+	lastCheckArgs []string
 }
 
 func (f *fakeUpdatesRunner) Run(_ context.Context, args []string, _ platform.CmdOptions) platform.CmdResult {
@@ -32,8 +36,13 @@ func (f *fakeUpdatesRunner) Run(_ context.Context, args []string, _ platform.Cmd
 	if strings.Contains(joined, "apt-get -s upgrade") {
 		return platform.CmdResult{Code: 0, Stdout: f.aptSimOut}
 	}
-	if strings.Contains(joined, "apt-get update") && f.holdCh != nil {
-		<-f.holdCh
+	if strings.Contains(joined, aptHelperPath+" update") {
+		f.mu.Lock()
+		f.lastCheckArgs = append([]string(nil), args...)
+		f.mu.Unlock()
+		if f.holdCh != nil {
+			<-f.holdCh
+		}
 	}
 	return platform.CmdResult{Code: 0, Stdout: "done"}
 }
@@ -135,12 +144,13 @@ func TestCheckUpdatesConflictAndSharedGuard(t *testing.T) {
 
 	// Dedicated mode concurrent TryLock -> 409
 	hold := make(chan struct{})
+	dedRunner := &fakeUpdatesRunner{holdCh: hold}
 	mgrDed := NewManager(config.Config{
 		ConfigDir:    dir,
 		MockMode:     false,
 		Mode:         config.ModeDedicated,
 		Capabilities: config.DefaultCapabilities(config.ModeDedicated),
-	}, auth, &fakeUpdatesRunner{holdCh: hold}, config.SetupLogger("ERROR", &bytes.Buffer{}))
+	}, auth, dedRunner, config.SetupLogger("ERROR", &bytes.Buffer{}))
 	muxDed := http.NewServeMux()
 	mgrDed.RegisterRoutes(muxDed)
 
@@ -164,6 +174,13 @@ func TestCheckUpdatesConflictAndSharedGuard(t *testing.T) {
 	close(hold)
 	if code1 := <-done1; code1 != http.StatusOK {
 		t.Fatalf("expected first check to finish 200, got %d", code1)
+	}
+	wantCheckArgs := []string{"sudo", "/usr/local/sbin/music-dashboard-apt", "update"}
+	dedRunner.mu.Lock()
+	gotCheckArgs := append([]string(nil), dedRunner.lastCheckArgs...)
+	dedRunner.mu.Unlock()
+	if !reflect.DeepEqual(gotCheckArgs, wantCheckArgs) {
+		t.Fatalf("expected check args %v, got %v", wantCheckArgs, gotCheckArgs)
 	}
 }
 
@@ -229,14 +246,15 @@ func TestWebSocketUpdateRunnerAuthSharedAndStream(t *testing.T) {
 		t.Fatalf("unexpected WS frame sequence: %#v", types)
 	}
 
-	// apt_upgrade & apt_dist_upgrade commands include clean; apt_autoremove returns error
+	// apt_update, apt_upgrade & apt_dist_upgrade use fixed helper; apt_autoremove returns error
 	for _, tc := range []struct {
 		action   string
-		wantSub  string
+		wantCmd  string
 		wantType string
 	}{
-		{"apt_upgrade", "upgrade && sudo apt-get clean", "start"},
-		{"apt_dist_upgrade", "dist-upgrade && sudo apt-get clean", "start"},
+		{"apt_update", "sudo /usr/local/sbin/music-dashboard-apt update && apt list --upgradable 2>/dev/null", "start"},
+		{"apt_upgrade", "sudo /usr/local/sbin/music-dashboard-apt upgrade && sudo /usr/local/sbin/music-dashboard-apt clean", "start"},
+		{"apt_dist_upgrade", "sudo /usr/local/sbin/music-dashboard-apt dist-upgrade && sudo /usr/local/sbin/music-dashboard-apt clean", "start"},
 		{"apt_autoremove", "", "error"},
 	} {
 		conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -252,9 +270,9 @@ func TestWebSocketUpdateRunnerAuthSharedAndStream(t *testing.T) {
 		if frame["type"] != tc.wantType {
 			t.Fatalf("action %s expected frame type %s, got %+v", tc.action, tc.wantType, frame)
 		}
-		if tc.wantSub != "" {
-			if cmdStr, _ := frame["command"].(string); !strings.Contains(cmdStr, tc.wantSub) {
-				t.Fatalf("action %s expected command containing %q, got %q", tc.action, tc.wantSub, cmdStr)
+		if tc.wantCmd != "" {
+			if cmdStr, _ := frame["command"].(string); cmdStr != tc.wantCmd {
+				t.Fatalf("action %s expected command %q, got %q", tc.action, tc.wantCmd, cmdStr)
 			}
 		}
 	}

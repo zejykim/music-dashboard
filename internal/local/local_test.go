@@ -16,6 +16,9 @@ import (
 
 func TestLocalPathTraversalBlocked(t *testing.T) {
 	dir := t.TempDir()
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = realDir
+	}
 	t.Setenv("MUSIC_DASHBOARD_LOCAL_DIRS", dir)
 	mgr := NewManager(config.Config{MockMode: true}, platform.NewExecRunner(), config.SetupLogger("ERROR", &bytes.Buffer{}))
 	mux := http.NewServeMux()
@@ -37,6 +40,9 @@ func TestLocalPathTraversalBlocked(t *testing.T) {
 
 func TestLocalRecursiveNaturalSortAppendAndPrune(t *testing.T) {
 	dir := t.TempDir()
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = realDir
+	}
 	t.Setenv("MUSIC_DASHBOARD_LOCAL_DIRS", dir)
 	mgr := NewManager(config.Config{MockMode: true}, platform.NewExecRunner(), config.SetupLogger("ERROR", &bytes.Buffer{}))
 	mux := http.NewServeMux()

@@ -18,6 +18,8 @@ import (
 	"music-dashboard/internal/platform"
 )
 
+const aptHelperPath = "/usr/local/sbin/music-dashboard-apt"
+
 var upgradableLineRegex = regexp.MustCompile(`^([^/]+)/\S+\s+(\S+)\s+(\S+)\s+\[(?:upgradable from|업그레이드 가능 대상):\s*([^\]]+)\]`)
 
 // UpgradablePackage represents one upgradable apt package.
@@ -236,7 +238,7 @@ func (m *Manager) handleCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	defer m.updateMu.Unlock()
 
-	res := m.runner.Run(r.Context(), []string{"sudo", "apt-get", "update"}, platform.CmdOptions{Timeout: 120 * time.Second})
+	res := m.runner.Run(r.Context(), []string{"sudo", aptHelperPath, "update"}, platform.CmdOptions{Timeout: 120 * time.Second})
 	if res.Code != 0 {
 		detail := res.Stderr
 		if detail == "" {
@@ -298,11 +300,11 @@ func (m *Manager) handleWSRun(w http.ResponseWriter, r *http.Request) {
 	var cmd string
 	switch req.Action {
 	case "apt_update":
-		cmd = "sudo apt-get update && apt list --upgradable 2>/dev/null"
+		cmd = fmt.Sprintf("sudo %s update && apt list --upgradable 2>/dev/null", aptHelperPath)
 	case "apt_upgrade":
-		cmd = `sudo apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade && sudo apt-get clean`
+		cmd = fmt.Sprintf("sudo %s upgrade && sudo %s clean", aptHelperPath, aptHelperPath)
 	case "apt_dist_upgrade":
-		cmd = `sudo apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dist-upgrade && sudo apt-get clean`
+		cmd = fmt.Sprintf("sudo %s dist-upgrade && sudo %s clean", aptHelperPath, aptHelperPath)
 	default:
 		_ = conn.WriteJSON(map[string]any{
 			"type":    "error",
