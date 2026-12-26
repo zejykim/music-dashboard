@@ -176,6 +176,37 @@ createApp({
       return youtubeHistory.value.favorites.some(f => f.id === trackId);
     };
 
+    // 프로그램 자체 업데이트 상태 (GitHub Releases)
+    const appUpdateInfo = ref({
+      current_version: '',
+      latest_version: '',
+      latest_tag: '',
+      update_available: false,
+      supported: true,
+      arch: '',
+      can_apply: false,
+      cant_apply_reason: '',
+      release_url: '',
+      release_notes: '',
+      published_at: '',
+      checked_at: 0,
+      repo: 'zejykim/music-dashboard',
+      error: ''
+    });
+    const appUpdateJob = ref({
+      state: 'idle',
+      current_version: '',
+      target_version: '',
+      message: '',
+      restarting: false,
+      updated_at: '',
+      logs: []
+    });
+    const appUpdateChecking = ref(false);
+    const appUpdateApplying = ref(false);
+    const appUpdateReconnecting = ref(false);
+    let appUpdatePollTimer = null;
+
     // 업데이트 상태
     const updates = ref({
       upgradable_count: 0,
@@ -972,6 +1003,8 @@ createApp({
               if (system.value.wifi_enabled && system.value.wifi_manageable) {
                 fetchWifiNetworks(false);
               }
+            } else if (actionToRun.tabId === 'system') {
+              fetchAppUpdateInfo(false);
             }
           } else if (actionToRun.type === 'power') {
             showPowerModal.value = true;
@@ -1224,7 +1257,153 @@ createApp({
       }
     };
 
-    // 4. Updates & WebSocket Runner
+    // 4. App Self-Update (GitHub Releases) & APT Updates
+    const stopAppUpdatePolling = () => {
+      if (appUpdatePollTimer) {
+        clearInterval(appUpdatePollTimer);
+        appUpdatePollTimer = null;
+      }
+    };
+
+    const pollAfterAppRestart = (targetVersion) => {
+      stopAppUpdatePolling();
+      appUpdateReconnecting.value = true;
+      let attempts = 0;
+      const checkRestart = async () => {
+        attempts += 1;
+        try {
+          const res = await fetch('/api/system/info', { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (!targetVersion || data.app_version === targetVersion || attempts >= 4) {
+              stopAppUpdatePolling();
+              appUpdateReconnecting.value = false;
+              appUpdateApplying.value = false;
+              showToast('업데이트가 완료되어 화면을 새로고침합니다.', 'success', 3000);
+              setTimeout(() => window.location.reload(), 600);
+              return;
+            }
+          }
+        } catch (_) {
+          // Server is restarting; keep polling
+        }
+        if (attempts >= 40) {
+          stopAppUpdatePolling();
+          appUpdateReconnecting.value = false;
+          appUpdateApplying.value = false;
+          showToast('서버 재시작 응답이 지연되고 있습니다. 잠시 후 새로고침하세요.', 'warning', 7000);
+        }
+      };
+      appUpdatePollTimer = setInterval(checkRestart, 1500);
+    };
+
+    const startAppUpdatePolling = (targetVersion) => {
+      stopAppUpdatePolling();
+      appUpdatePollTimer = setInterval(async () => {
+        try {
+          const res = await fetch('/api/updates/app', { cache: 'no-store' });
+          if (!res.ok) {
+            if ([502, 503, 504].includes(res.status) && (appUpdateApplying.value || appUpdateJob.value.state === 'running' || appUpdateJob.value.state === 'restarting')) {
+              pollAfterAppRestart(targetVersion);
+            }
+            return;
+          }
+          const data = await res.json();
+          if (data && data.info) appUpdateInfo.value = data.info;
+          if (data && data.job) appUpdateJob.value = data.job;
+          refreshIcons();
+          const st = appUpdateJob.value.state;
+          const nextTarget = targetVersion || appUpdateJob.value.target_version || appUpdateInfo.value.latest_version || '';
+          if (st === 'restarting') {
+            pollAfterAppRestart(nextTarget);
+          } else if (st === 'completed') {
+            stopAppUpdatePolling();
+            appUpdateApplying.value = false;
+            showToast(appUpdateJob.value.message || '프로그램 업데이트가 완료되었습니다.', 'success', 6000);
+          } else if (st === 'up_to_date') {
+            stopAppUpdatePolling();
+            appUpdateApplying.value = false;
+            showToast(appUpdateJob.value.message || '이미 최신 버전입니다.', 'info', 4000);
+          } else if (st === 'failed') {
+            stopAppUpdatePolling();
+            appUpdateApplying.value = false;
+            showToast(appUpdateJob.value.message || '프로그램 업데이트에 실패했습니다.', 'error', 7000);
+          }
+        } catch (_) {
+          if (appUpdateApplying.value || appUpdateJob.value.state === 'running' || appUpdateJob.value.state === 'restarting') {
+            pollAfterAppRestart(targetVersion);
+          }
+        }
+      }, 1500);
+    };
+
+    const fetchAppUpdateInfo = async (refresh = false) => {
+      appUpdateChecking.value = true;
+      try {
+        const url = refresh ? '/api/updates/app?refresh=1' : '/api/updates/app';
+        const res = await fetch(url, { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.detail || '프로그램 업데이트 확인에 실패했습니다.', 'error', 5000);
+          return;
+        }
+        if (data && data.info) appUpdateInfo.value = data.info;
+        if (data && data.job) appUpdateJob.value = data.job;
+        const st = appUpdateJob.value.state;
+        if (st === 'running' || st === 'restarting') {
+          startAppUpdatePolling(appUpdateJob.value.target_version || appUpdateInfo.value.latest_version || '');
+        }
+        refreshIcons();
+      } catch (err) {
+        showToast('프로그램 업데이트 확인 중 오류가 발생했습니다: ' + err.message, 'error', 5000);
+      } finally {
+        appUpdateChecking.value = false;
+      }
+    };
+
+    const applyAppUpdate = async () => {
+      if (!adminAuthenticated.value) {
+        promptAdminUnlock({ type: 'tab', tabId: 'system' });
+        return;
+      }
+      const target = appUpdateInfo.value.latest_version || '';
+      if (!confirm(`v${target} 버전으로 프로그램 업데이트를 진행할까요?\nSHA-256 검증 후 실행 파일이 교체되며 서비스가 재시작됩니다.`)) {
+        return;
+      }
+      appUpdateApplying.value = true;
+      try {
+        const res = await fetch('/api/updates/app/apply', {
+          method: 'POST',
+          headers: getAdminHeaders()
+        });
+        if (res.status === 401) {
+          appUpdateApplying.value = false;
+          clearAdminSession();
+          promptAdminUnlock({ type: 'tab', tabId: 'system' }, '세션이 만료되었습니다. 다시 인증해주세요.');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appUpdateApplying.value = false;
+          showToast(data.detail || '프로그램 업데이트 시작에 실패했습니다.', 'error', 6000);
+          return;
+        }
+        appUpdateJob.value = data;
+        refreshIcons();
+        if (data.state === 'completed') {
+          appUpdateApplying.value = false;
+          showToast(data.message || '프로그램 업데이트가 완료되었습니다.', 'success', 5000);
+          return;
+        }
+        showToast('프로그램 업데이트를 시작했습니다.', 'info', 4000);
+        startAppUpdatePolling(target);
+      } catch (err) {
+        appUpdateApplying.value = false;
+        showToast('프로그램 업데이트 요청 중 오류가 발생했습니다: ' + err.message, 'error', 6000);
+      }
+    };
+
+    // Updates & WebSocket Runner
     const fetchUpdateStatus = async () => {
       try {
         const res = await fetch('/api/updates/status');
@@ -2780,6 +2959,8 @@ createApp({
         if (adminAuthenticated.value && system.value.wifi_enabled && system.value.wifi_manageable) {
           fetchWifiNetworks(false);
         }
+      } else if (activeTab.value === 'system') {
+        fetchAppUpdateInfo(false);
       }
       refreshIcons();
       nextTick(updateNavScrollable);
@@ -3006,6 +3187,13 @@ createApp({
       toggleYouTubeFavorite,
       clearYouTubeHistory,
       updateYouTubeEngine,
+      appUpdateInfo,
+      appUpdateJob,
+      appUpdateChecking,
+      appUpdateApplying,
+      appUpdateReconnecting,
+      fetchAppUpdateInfo,
+      applyAppUpdate,
       updates,
       system,
       licenseTab,

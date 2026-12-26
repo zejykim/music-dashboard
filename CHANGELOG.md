@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-26
+
+### Added
+- **GitHub Releases 기반 프로그램 원클릭 셀프 업데이트 (`시스템 정보` 탭)**: `시스템 및 패키지 업데이트 관리` 위에 `프로그램 업데이트` 카드를 추가해 최신 릴리즈 버전과 릴리즈 노트를 확인하고, `SHA256SUMS.txt` 무결성 검증 후 `sudo` 없이 실행 파일을 원자적으로 교체·자동 재시작할 수 있습니다 (`dedicated` / `shared` 모드 모두 지원).
+  - 외부 연동 엔드포인트 `GET /api/updates/app`(`?refresh=1` 캐시 갱신 지원) 및 `POST /api/updates/app/apply`(관리자 인증 필요, 동시 실행 시 `409 Conflict`)가 추가되었습니다.
+- **GitHub Actions 릴리즈 자동화**: `v*.*.*` 태그 푸시 또는 수동 실행 시 `linux/amd64`·`linux/arm64` 정적 바이너리와 `SHA256SUMS.txt`가 GitHub Releases에 자동 게시됩니다.
+
+### Security
+- **APT 패키지 업데이트 `sudoers` 권한 축소**: 고정 서브커맨드 4종(`update`, `upgrade`, `dist-upgrade`, `clean`)만 허용하는 전용 루트 헬퍼(`/usr/local/sbin/music-dashboard-apt`)로 권한을 제한하고, 내부 네트워크 전용 운영 및 초기 관리자 암호 변경 보안 안내를 추가했습니다.
+
 ## [2.2.1] - 2026-12-25
 
 ### Added

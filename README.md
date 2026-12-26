@@ -68,6 +68,7 @@ Debian 기반 **리눅스 오디오 스트리밍 서버**를 위한 웹 관리 �
 * CPU 사용률, CPU 온도, RAM·디스크 사용량, 가동 시간(Uptime), 운영체제, 네트워크 IP 주소(`IP:포트`), 프로그램 버전 실시간 표시
 * **호스트 이름(또는 기기 이름) 및 아이콘 변경 (상단 헤더 편집 버튼)**: 대시보드 관리자 인증 상태에서 상단 이름 옆 연필 아이콘으로 이름과 대시보드 아이콘(12종 프리셋 또는 커스텀 PNG 이미지 업로드)을 변경할 수 있으며, 변경한 아이콘은 좌측 상단과 브라우저 탭 파비콘에 함께 반영 (`dedicated` 모드에서는 OS 호스트명과 `AirPlay 2`·`DLNA`(`gmediarender`/`upmpdcli`)·`mDNS`·블루투스에 반영되며, `shared` 모드에서는 OS 호스트명을 유지한 채 상단 헤더 및 `AirPlay 2`·`DLNA`·`Bluetooth` 노출 이름만 한글·영문·숫자·공백 등 1~63자로 변경 가능. `upmpdcli`는 `-UPnP/AV` 접미사 없이 `friendlyname`·`avfriendlyname`·`ohproductroom`에 동일 이름으로 반영)
 * **오디오 출력 및 전환 설정 (1줄 3열)**: `Mono` 다운믹스, 실시간 볼륨 `노멀라이저`(`swh-plugins`), 새 입력 `자동 전환`(2초 크로스페이드, 기본값 `ON`)을 한 줄에서 ON/OFF 제어
+* **프로그램 업데이트 (GitHub Releases)**: `시스템 및 패키지 업데이트 관리` 위 카드에서 최신 릴리즈 버전과 릴리즈 노트를 확인(성공 결과 15분 캐시 및 수동 확인 지원)하고, `SHA256SUMS.txt` 무결성 검증 후 `sudo` 없이 실행 파일을 원자적으로 교체·자동 재시작할 수 있습니다 (`dedicated` / `shared` 모드 모두 지원; 루트 헬퍼·`sudoers`·서비스 유닛이 변경된 릴리즈는 `install.sh` 재실행 필요)
 * **시스템 및 패키지 업데이트 관리 (`apt`)**: `관리자 암호 관리` 아래에 통합되어 저장소 확인(`apt update`), 안전한 **일반 업그레이드 (`apt-get upgrade`, 개수 표시)** 와 커널·의존성 변경으로 보류된 패키지를 포함하는 **전체 업그레이드 (`apt-get dist-upgrade`, 보류 개수 `+K` 및 패키지 배지 표시)** 를 구분 실행하며, 완료 시 안전한 패키지 캐시 정리(`apt-get clean`), 재부팅 필요 감지 배너 및 실시간 WebSocket 터미널 콘솔을 제공
 * **테마 전환 & 헤더 바로가기**: 상단 좌측 음표 아이콘 클릭 시 `오디오 제어` 첫 화면으로 이동하며, 상단 우측 전원 버튼 왼쪽 아이콘으로 `시스템 설정`(기본) → `라이트` → `다크` 테마를 원클릭 전환 가능
 * **Midi Dashboard (`mt32-pipewire`) 자동 바로가기**: 동일 서버에서 `mt32-pipewire`가 실행 중일 때 우측 상단 테마 전환 버튼 왼쪽에 피아노 아이콘 바로가기가 자동으로 표시되며, 종료 시 자동으로 숨김 (`mt32-pipewire` 미설치 환경에서도 오류 없이 동작)
@@ -134,7 +135,7 @@ chmod +x install.sh
 6. 사용자 systemd 서비스(`music-dashboard.service`, `normalizer-audio.service` — DSP 유닛 `Restart=always`, `web.env` 포트 로드 및 종료 시 `web.json` 정리), (`dedicated` 모드, BlueALSA 미설치 환경) `51-bluez-receiver.conf` 변경 시에만 `wireplumber.service` 재시작 및 활성·`enabled` DSP 체인 자동 복구, `loginctl enable-linger` 활성화
 7. (`dedicated` 모드) 선택적 Nginx 리버스 프록시 연동 (`setup-nginx.sh`) / (`shared` 모드) 기존 80포트 미변경 및 공용 스니펫 경로 안내
 
-> **업그레이드 및 정리 안내**: 추후 새 버전으로 업그레이드할 때는 `uninstall.sh` 없이 `git pull && ./install.sh`만 다시 실행하면 기존 설정(`~/.config/music-dashboard/`, `web.env` 포트 포함)과 재생 기록(`/srv/music-dashboard/data/`)을 유지한 채 최신 바이너리로 교체·재시작됩니다. 설치 완료 후에는 소스/압축 해제 폴더를 삭제해도 `/srv/music-dashboard`의 서비스가 정상 동작합니다.
+> **업그레이드 및 정리 안내**: 일반 버전 업그레이드는 `시스템 정보` → `프로그램 업데이트`에서 원클릭으로 진행할 수 있으며, 루트 헬퍼·`sudoers`·서비스 유닛이 변경되는 경우에는 `uninstall.sh` 없이 `git pull && ./install.sh`를 다시 실행하면 기존 설정(`~/.config/music-dashboard/`, `web.env` 포트 포함)과 재생 기록(`/srv/music-dashboard/data/`)을 유지한 채 최신 바이너리로 교체·재시작됩니다. 설치 완료 후에는 소스/압축 해제 폴더를 삭제해도 `/srv/music-dashboard`의 서비스가 정상 동작합니다.
 
 ### 2. Nginx 설정만 단독 재실행하기
 
@@ -182,6 +183,7 @@ chmod +x /srv/music-dashboard/uninstall.sh
 | `SERVER_MODE` | `dedicated` | `install.sh` | 설치 시 서버 운영 모드 (`dedicated` / `shared`) |
 | `INSTALL_DIR` | `/srv/music-dashboard` | `install.sh`, `uninstall.sh` | 바이너리 및 런타임 `data/` 설치 경로 (`--install-dir` 옵션 동일) |
 | `MUSIC_DASHBOARD_MODE` | `dedicated` | `music-dashboard` | 런타임 서버 모드 오버라이드 (`env > server_mode.json > dedicated`) |
+| `MUSIC_DASHBOARD_UPDATE_REPO` | `zejykim/music-dashboard` | `music-dashboard` | 프로그램 셀프 업데이트 대상 GitHub 저장소 오버라이드 |
 | `MUSIC_DASHBOARD_MPD_ADDR` | `127.0.0.1:6600` | `music-dashboard` | `upmpdcli` 연동 MPD TCP 주소 오버라이드 |
 | `APP_PORT` | `8000` | `install.sh`, `setup-nginx.sh` | 백엔드 리슨 포트 |
 | `SETUP_NGINX` | `yes` | `install.sh` | `dedicated` 모드 설치 중 `setup-nginx.sh` 연동 여부 (`yes` / `no`) |

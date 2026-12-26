@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +43,7 @@ type UpdateStatusResponse struct {
 	RebootRequiredPkgs []string            `json:"reboot_required_pkgs"`
 }
 
-// Manager manages apt update inspection, checks, and WebSocket streaming upgrades.
+// Manager manages apt update inspection, checks, WebSocket streaming upgrades, and app binary self-updates.
 type Manager struct {
 	cfg             config.Config
 	auth            *platform.AuthManager
@@ -52,12 +54,31 @@ type Manager struct {
 	rebootPkgsPaths []string
 	mockStepDelay   time.Duration
 	upgrader        websocket.Upgrader
+
+	appUpdateMu        sync.Mutex
+	appApplyMu         sync.Mutex
+	appUpdateCache     *AppUpdateInfo
+	appUpdateCachedAt  time.Time
+	appUpdateJob       AppUpdateJobStatus
+	updateRepo         string
+	githubAPIBase      string
+	downloadBase       string
+	apiHTTPClient      *http.Client
+	downloadHTTPClient *http.Client
+	goos               string
+	goarch             string
+	exePathFn          func() (string, error)
+	restartDelay       time.Duration
 }
 
 // NewManager constructs an updates Manager.
 func NewManager(cfg config.Config, auth *platform.AuthManager, runner platform.CmdRunner, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	repo := strings.TrimSpace(os.Getenv("MUSIC_DASHBOARD_UPDATE_REPO"))
+	if repo == "" {
+		repo = defaultUpdateRepo
 	}
 	return &Manager{
 		cfg:             cfg,
@@ -70,12 +91,34 @@ func NewManager(cfg config.Config, auth *platform.AuthManager, runner platform.C
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(*http.Request) bool { return true },
 		},
+		updateRepo:         repo,
+		githubAPIBase:      "https://api.github.com",
+		apiHTTPClient:      &http.Client{Timeout: 10 * time.Second},
+		downloadHTTPClient: &http.Client{Timeout: 180 * time.Second},
+		goos:               runtime.GOOS,
+		goarch:             runtime.GOARCH,
+		exePathFn:          defaultExecutablePath,
+		restartDelay:       800 * time.Millisecond,
 	}
+}
+
+func defaultExecutablePath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved, nil
+	}
+	return exe, nil
 }
 
 // RegisterRoutes mounts /api/updates endpoints onto mux.
 func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	requireAdmin := platform.RequireAdmin(m.auth)
+
+	mux.HandleFunc("GET /api/updates/app", m.handleAppUpdateStatus)
+	mux.Handle("POST /api/updates/app/apply", requireAdmin(http.HandlerFunc(m.handleAppUpdateApply)))
 
 	mux.HandleFunc("GET /api/updates/status", m.handleStatus)
 	mux.Handle("POST /api/updates/check",

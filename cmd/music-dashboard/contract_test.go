@@ -169,6 +169,7 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 				"/api/local/status",
 				"/api/bluetooth/status",
 				"/api/services",
+				"/api/updates/app",
 				"/api/updates/status",
 				"/api/mcp/status",
 			}
@@ -187,6 +188,14 @@ func TestBlackBoxContractDedicatedAndSharedModes(t *testing.T) {
 			unauthResp, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/mcp/toggle", map[string]bool{"enabled": true}, nil)
 			if unauthResp.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("expected 401 without admin token, got %d", unauthResp.StatusCode)
+			}
+			unauthAppUpd, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/updates/app/apply", nil, nil)
+			if unauthAppUpd.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("expected 401 without admin token on /api/updates/app/apply, got %d", unauthAppUpd.StatusCode)
+			}
+			okAppUpd, okAppUpdBody := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/updates/app/apply", nil, adminHdr)
+			if okAppUpd.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 with admin token on /api/updates/app/apply in %s mode, got %d: %s", mode, okAppUpd.StatusCode, string(okAppUpdBody))
 			}
 
 			// 5. Mode-specific guards
