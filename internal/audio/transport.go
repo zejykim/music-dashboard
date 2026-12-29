@@ -105,11 +105,11 @@ func (e *Engine) GetTransportStatus(ctx context.Context, sources []AudioSourceIn
 		return nil
 	}
 
-	// 3. AirPlay 2
+	// 3. AirPlay
 	if findActive("airplay") != nil {
 		return TransportStatus{
 			ActiveSource: "airplay",
-			SourceLabel:  "AirPlay 2",
+			SourceLabel:  "AirPlay",
 			Title:        "AirPlay 오디오 스트리밍 중",
 			State:        "playing",
 			CanStop:      true,

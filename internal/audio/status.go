@@ -411,7 +411,7 @@ func (e *Engine) GetActiveSinkInputs(ctx context.Context) []SinkInput {
 
 func buildActiveStreams(activeInputs []SinkInput) []ActiveStreamInfo {
 	labels := map[string]string{
-		"airplay":   "AirPlay 2 (Shairport-Sync)",
+		"airplay":   "AirPlay (Shairport-Sync)",
 		"dlna":      "DLNA / UPnP (GMediaRender)",
 		"bluetooth": "블루투스 오디오 (A2DP)",
 		"linein":    "외부 입력 (Line-In)",
@@ -477,7 +477,7 @@ func (e *Engine) GetAudioStatus(ctx context.Context) AudioStatusResponse {
 
 	if e.cfg.MockMode {
 		mockSources := []AudioSourceInfo{
-			{ID: "airplay", Name: "AirPlay 2", Description: "Apple AirPlay 오디오 스트리밍 음량", Icon: "music", Volume: 80, Muted: false, Active: false},
+			{ID: "airplay", Name: "AirPlay", Description: "Apple AirPlay 오디오 스트리밍 음량", Icon: "music", Volume: 80, Muted: false, Active: false},
 			{ID: "dlna", Name: "DLNA / UPnP", Description: "UPnP / DLNA 오디오 스트리밍 음량", Icon: "radio", Volume: 100, Muted: false, Active: false},
 			{ID: "bluetooth", Name: "블루투스 오디오", Description: "스마트폰 블루투스 A2DP 음량", Icon: "bluetooth", Volume: 100, Muted: false, Active: false},
 			{ID: "mpv", Name: "내장 미디어", Description: "유튜브 음악 및 인터넷 라디오 음량", Icon: "play-circle", Volume: 100, Muted: false, Active: false},

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-29
+
+### Changed
+- **웹 대시보드 디자인 및 테마 개선**: 라이트 모드(웜 크림)와 다크 모드(웜 에스프레소) 바탕에 레드 포인트 강조색, 얇은 볼륨 슬라이더, 헤어라인 구분선, 플랫 버튼 스타일을 전체 7개 탭과 모달에 일관되게 적용했습니다.
+- **입력 소스 볼륨 제어 컴팩트 5행 믹서 개편 (`오디오 제어` 탭)**: 중첩 카드 방식에서 1px 구분선 기반의 5행 가로 믹서(소스·상태 배지 / 슬라이더 / 볼륨·빠른 프리셋·음소거)로 재구성해 한눈에 음량을 조절할 수 있도록 개선했습니다.
+- **AirPlay 표시명 통일**: 입력 소스 볼륨 제어, 현재 오디오 스트림, 마스터 볼륨 트랜스포트 배지의 `AirPlay 2` 표기를 `AirPlay`로 통일했습니다.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

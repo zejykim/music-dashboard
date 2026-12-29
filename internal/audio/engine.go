@@ -108,7 +108,7 @@ var sourceOrder = []string{"airplay", "dlna", "bluetooth", "mpv", "linein"}
 var defaultSources = map[string]SourceSpec{
 	"airplay": {
 		ID:             "airplay",
-		Name:           "AirPlay 2",
+		Name:           "AirPlay",
 		Description:    "Apple AirPlay 오디오 스트리밍 음량",
 		Icon:           "music",
 		WirePlumberKey: `Output/Audio:application.name:Shairport\sSync`,
