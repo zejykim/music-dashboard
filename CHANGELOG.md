@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-30
+
+### Fixed
+- **브라우저 탭 파비콘 색상 테마 자동 연동**: 프리셋 파비콘에 남아 있던 기존 보라색 그라데이션을 제거하고, 현재 적용된 라이트/다크 테마 강조색과 헤더 로고 색상이 브라우저 탭 파비콘에도 자동 반영되도록 수정했습니다.
+
 ## [2.4.0] - 2026-12-29
 
 ### Changed
