@@ -237,9 +237,6 @@ func TestWebSocketUpdateRunnerAuthSharedAndStream(t *testing.T) {
 		if tp, ok := m["type"].(string); ok {
 			types = append(types, tp)
 		}
-		if m["type"] == "done" {
-			break
-		}
 	}
 	_ = c2.Close()
 	if len(types) < 3 || types[0] != "start" || types[len(types)-1] != "done" {
@@ -265,6 +262,13 @@ func TestWebSocketUpdateRunnerAuthSharedAndStream(t *testing.T) {
 		var frame map[string]any
 		if err := conn.ReadJSON(&frame); err != nil {
 			t.Fatal(err)
+		}
+		// Drain until the server closes the connection (after defer updateMu.Unlock()).
+		for {
+			var drain map[string]any
+			if err := conn.ReadJSON(&drain); err != nil {
+				break
+			}
 		}
 		_ = conn.Close()
 		if frame["type"] != tc.wantType {
